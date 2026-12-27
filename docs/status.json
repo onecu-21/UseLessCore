@@ -1,5 +1,5 @@
 {
-  "phase": "계획 검토 중. RTL은 아직 없음",
+  "phase": "M0 완료: 공식 테스트 246개가 기준 모델 Spike에서 모두 통과. CPU 코드는 아직 없음",
   "suites": [
     {"name": "rv64ui", "total": 110, "e_core": null, "p_core": null},
     {"name": "rv64um", "total": 26, "e_core": null, "p_core": null},
@@ -11,8 +11,8 @@
     {"name": "rv64si", "total": 7, "e_core": null, "p_core": null}
   ],
   "milestones": [
-    {"id": "계획", "core": "공통", "what": "docs/spec_plan.md 작성과 검토", "state": "review"},
-    {"id": "M0", "core": "공통", "what": "도구, 테스트 빌드, 하네스, Spike 기준", "state": "todo"},
+    {"id": "계획", "core": "공통", "what": "docs/spec_plan.md 작성과 검토", "state": "done"},
+    {"id": "M0", "core": "공통", "what": "도구, 테스트 빌드, 하네스, Spike 기준", "state": "done"},
     {"id": "E1", "core": "E-core", "what": "RV64I, 최소 M 모드", "state": "todo"},
     {"id": "P1", "core": "P-core", "what": "RV64I, 비순차 골격", "state": "todo"},
     {"id": "E2", "core": "E-core", "what": "M", "state": "todo"},

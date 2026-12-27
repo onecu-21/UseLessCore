@@ -13,6 +13,33 @@ git submodule update --init --recursive
 
 `third_party/riscv-tests`는 공식 저장소 <https://github.com/riscv-software-src/riscv-tests>의 고정된 커밋이다.
 
+## 도구 설치 (Ubuntu 26.04)
+
+```sh
+sudo apt-get install make g++ autoconf ccache verilator yosys device-tree-compiler \
+  gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf picolibc-riscv64-unknown-elf
+
+# 기준 모델 Spike. 확인한 버전: 7d673bdd2582a39e39d128167c80d0e068124f5d
+git clone https://github.com/riscv-software-src/riscv-isa-sim ~/rv64-tools/riscv-isa-sim
+cd ~/rv64-tools/riscv-isa-sim
+git checkout 7d673bdd2582a39e39d128167c80d0e068124f5d
+git submodule update --init --recursive
+mkdir ../build-spike && cd ../build-spike
+../riscv-isa-sim/configure --prefix=$HOME/rv64-tools/spike && make -j8 && make install
+```
+
+`picolibc`는 `-v-` 테스트가 쓰는 C 헤더 때문에 필요하다. 라이브러리는 링크하지 않는다.
+
+## 테스트
+
+```sh
+make -C sim check      # 아래 두 가지를 모두 실행
+make -C sim spike      # 공식 테스트 246개를 Spike에서 실행
+make -C sim selftest   # Verilator 하네스 자체 검사 (CPU 없음)
+```
+
+코어 테스트는 E1부터 추가한다.
+
 ## 현황 페이지
 
 ```sh
