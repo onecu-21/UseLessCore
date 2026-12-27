@@ -35,7 +35,9 @@ module p_decode
   endfunction
 
   for (genvar i = 0; i < 2; i++) begin : g_dec
-    rv_decoder u_dec (.instr(in[i].instr), .dec(raw[i]));
+    rv_decoder #(
+        .EXT_A(1'b1)
+    ) u_dec (.instr(in[i].instr), .dec(raw[i]));
 
     always_comb begin
       d[i]      = in[i].err ? '0 : raw[i];

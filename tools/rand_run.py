@@ -4,7 +4,7 @@
 A failing program stays in the output directory; its seed reproduces it.
 
 usage: rand_run.py --seeds FIRST:COUNT --out DIR --spike SPIKE --spike-args ARGS
-                   --gcc-args ARGS SIM ...
+                   --march MARCH --gcc-args ARGS SIM ...
 """
 import argparse
 import re
@@ -23,6 +23,7 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--spike", required=True)
     ap.add_argument("--spike-args", required=True)
+    ap.add_argument("--march", required=True, help="extensions the programs may use")
     ap.add_argument("--gcc-args", required=True)
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("sims", nargs="+")
@@ -32,10 +33,10 @@ def main():
 
     def one(seed):
         src, elf = a.out / f"rand-{seed}.S", a.out / f"rand-{seed}"
-        gen = subprocess.run([sys.executable, TOOLS / "rand_gen.py", str(seed)],
+        gen = subprocess.run([sys.executable, TOOLS / "rand_gen.py", str(seed), a.march],
                              capture_output=True, text=True, check=True)
         src.write_text(gen.stdout)
-        gcc = subprocess.run(["riscv64-unknown-elf-gcc", *shlex.split(a.gcc_args), src, "-o", elf],
+        gcc = subprocess.run(["riscv64-unknown-elf-gcc", "-march=" + a.march, *shlex.split(a.gcc_args), src, "-o", elf],
                              capture_output=True, text=True)
         if gcc.returncode:
             return 0, [f"seed {seed}: does not assemble: {gcc.stderr[:300]}"]

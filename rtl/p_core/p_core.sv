@@ -199,7 +199,10 @@ module p_core
       q_int[i].u          = u[i];
       q_mem[i].imm        = u[i].dec.imm[11:0];
       q_mem[i].funct3     = u[i].instr[14:12];
+      q_mem[i].load       = is_load[i];
       q_mem[i].store      = is_store[i];
+      q_mem[i].atomic     = u[i].dec.atomic;
+      q_mem[i].funct5     = u[i].instr[31:27];
       q_mem[i].lq         = lq_id[i];
       q_mem[i].sq         = sq_id[i];
     end
@@ -384,7 +387,7 @@ module p_core
   // ------------------------------------------------------------------ memory
   logic [63:0] m_addr, m_last, m_tval;
   logic [2:0] m_len;  // access size - 1
-  logic m_bad_first, m_fault;
+  logic m_bad_first, m_bad, m_misaligned, m_fault;
   logic wb_valid, wb_we;
   preg_t wb_pdst;
   rob_id_t wb_rob;
@@ -405,8 +408,11 @@ module p_core
   assign m_addr      = x_a[2] + {{52{x_mem.imm[11]}}, x_mem.imm};
   assign m_last      = m_addr + 64'(m_len);
   assign m_bad_first = m_addr - RAM_BASE >= RAM_SIZE;
-  assign m_fault     = m_bad_first || m_last - RAM_BASE >= RAM_SIZE;
-  assign m_tval      = m_bad_first ? m_addr : {m_last[63:3], 3'b000};
+  assign m_bad       = m_bad_first || m_last - RAM_BASE >= RAM_SIZE;
+  // Atomics must be aligned; everything else may cross any boundary.
+  assign m_misaligned = x_mem.atomic && (m_addr[2:0] & m_len) != '0;
+  assign m_fault      = m_bad || m_misaligned;
+  assign m_tval       = m_bad_first || !m_bad ? m_addr : {m_last[63:3], 3'b000};
 
   p_lsu u_lsu (
       .clk, .rst_n, .flush, .flush_lq, .flush_sq, .rob_head,
@@ -557,7 +563,7 @@ module p_core
       else rob_tail <= rob_tail + rob_id_t'(go[0]) + rob_id_t'(go[1]);
 
       for (int p = 0; p < 2; p++) if (e_live[p]) done[e_tag[p].rob[RobW-1:0]] <= 1'b1;
-      if (x_live[2] && (x_mem.store || m_fault)) done[x_tag[2].rob[RobW-1:0]] <= 1'b1;
+      if (x_live[2] && (!x_mem.load || m_fault)) done[x_tag[2].rob[RobW-1:0]] <= 1'b1;
       if (wb_valid) done[wb_rob[RobW-1:0]] <= 1'b1;
       for (int i = 0; i < 2; i++)
         if (go[i]) done[rob_id[i][RobW-1:0]] <= is_exc[i] || !(is_int[i] || is_mem[i]);
@@ -572,7 +578,7 @@ module p_core
   end
 
   rv_csr #(
-      .HART_ID(HART_ID)
+      .HART_ID(HART_ID), .MISA_EXT(26'h000_1101)  // I, M, A
   ) u_csr (
       .clk, .rst_n,
       .csr_valid(csr_go), .csr_addr(b.instr[31:20]), .csr_op(b.instr[13:12]),

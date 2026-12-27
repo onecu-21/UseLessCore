@@ -1,9 +1,9 @@
 {
-  "phase": "E2, P2 완료: 두 코어가 RV64I와 M의 물리 주소 테스트 68개를 모두 통과. 두 스위트의 나머지 68개는 가상 메모리가 필요해 아직 실행하지 않음",
+  "phase": "P3 완료: P-core가 RV64IMA의 물리 주소 테스트 87개를, E-core가 RV64IM의 68개를 모두 통과. 이 스위트들의 나머지는 가상 메모리가 필요해 아직 실행하지 않음",
   "suites": [
     {"name": "rv64ui", "total": 110, "e_core": 55, "p_core": 55},
     {"name": "rv64um", "total": 26, "e_core": 13, "p_core": 13},
-    {"name": "rv64ua", "total": 38, "e_core": null, "p_core": null},
+    {"name": "rv64ua", "total": 38, "e_core": null, "p_core": 19},
     {"name": "rv64uf", "total": 22, "e_core": null, "p_core": null},
     {"name": "rv64ud", "total": 24, "e_core": null, "p_core": null},
     {"name": "rv64uc", "total": 2, "e_core": null, "p_core": null},
@@ -17,7 +17,7 @@
     {"id": "P1", "core": "P-core", "what": "RV64I, 비순차 골격", "state": "done"},
     {"id": "E2", "core": "E-core", "what": "M", "state": "done"},
     {"id": "P2", "core": "P-core", "what": "M", "state": "done"},
-    {"id": "P3", "core": "P-core", "what": "A", "state": "todo"},
+    {"id": "P3", "core": "P-core", "what": "A", "state": "done"},
     {"id": "P4", "core": "P-core", "what": "M/S/U, 트랩, 인터럽트, PMP", "state": "todo"},
     {"id": "P5", "core": "P-core", "what": "Sv39", "state": "todo"},
     {"id": "P6", "core": "P-core", "what": "C", "state": "todo"},

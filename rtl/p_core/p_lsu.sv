@@ -9,6 +9,11 @@
 // A load that crosses an 8-byte boundary runs as two reads, and only as the
 // oldest instruction with no older store pending. A crossing store is written
 // in two parts.
+//
+// Atomics run like crossing loads: as the oldest instruction, with all older
+// stores gone. SC and AMOs also own a store queue entry. It becomes known to
+// younger loads once its data is final, and is written after commit like any
+// store. A failed SC leaves an entry without strobes, which writes nothing.
 module p_lsu
   import p_pkg::*;
 (
@@ -66,6 +71,8 @@ module p_lsu
     logic [7:0]  mask;   // bytes in the first 8-byte word
     logic        split;
     logic [2:0]  funct3;
+    logic        atomic;
+    logic [4:0]  funct5;
     sq_id_t      sq;
     rob_id_t     rob;
     preg_t       pdst;
@@ -82,6 +89,7 @@ module p_lsu
     logic       dead;
     logic       part;    // first half of a crossing load
     logic       second;
+    logic       amo;
     logic [2:0] funct3;
     logic [2:0] offset;
     rob_id_t    rob;
@@ -119,9 +127,12 @@ module p_lsu
 
   always_ff @(posedge clk) begin
     if (agu_valid && agu_op.store) sq[agu_op.sq[SqW-1:0]] <= {agu_addr[63:3], agu_strb, agu_rot};
-    if (agu_valid && !agu_op.store)
+    // The atomic's own store is at the head of the queue by now.
+    if (amo_calc) sq[sq_head[SqW-1:0]].data <= amo_new;
+    if (sc_fire && !resv_hit) sq[sq_head[SqW-1:0]].strb <= '0;
+    if (agu_valid && agu_op.load)
       lq[agu_op.lq[LqW-1:0]] <= {agu_addr, agu_strb[7:0], agu_strb[15:8] != '0, agu_op.funct3,
-                                 agu_op.sq, agu_rob, agu_pdst, agu_rd_we};
+                                 agu_op.atomic, agu_op.funct5, agu_op.sq, agu_rob, agu_pdst, agu_rd_we};
   end
 
   // ------------------------------------------------------------ load selection
@@ -144,7 +155,7 @@ module p_lsu
     for (int o = LQ_DEPTH - 1; o >= 0; o--) begin
       li = lq_head[LqW-1:0] + LqW'(o);
       if (lq_id_t'(o) < lq_count && lq_known[li] && !lq_done[li]
-          && (lq[li].split ? lq[li].rob == rob_head && lq[li].sq == sq_head
+          && (lq[li].split || lq[li].atomic ? lq[li].rob == rob_head && lq[li].sq == sq_head
                            : sq_id_t'(lq[li].sq - sq_head) <= known_n)) begin
         sel_valid = 1'b1;
         sel       = li;
@@ -180,25 +191,58 @@ module p_lsu
   rsp_ent_t rq[8];
   logic [2:0] rq_head, rq_tail;
   logic [3:0] rq_count;
-  logic ld_req, ld_fire, ld_fwd, ld_half, st_req, st_fire, st_half, st_split, st_last;
+  logic is_sc, sc_fire, ld_req, ld_fire, ld_fwd, ld_now, ld_half;
+  logic st_pend, st_req, st_fire, st_half, st_split, st_last;
   sq_ent_t st;
 
-  assign ld_req   = sel_valid && !flush.valid && !conflict && !rq_count[3];
+  assign is_sc    = ld.atomic && ld.funct5 == 5'b00011;
+  assign ld_req   = sel_valid && !flush.valid && !is_sc && !conflict && !rq_count[3];
   assign ld_fire  = ld_req && req_ready;
   // The result register is shared with cache responses, which cannot wait.
   assign ld_fwd   = sel_valid && !flush.valid && conflict && covered && !rsp_valid;
+  assign sc_fire  = sel_valid && !flush.valid && is_sc && !rsp_valid;
+  assign ld_now   = ld_fwd || sc_fire;
 
   assign st       = sq[sq_head[SqW-1:0]];
-  assign st_req   = !ld_req && sq_head != sq_cmt;
+  assign st_pend  = sq_head != sq_cmt;
+  assign st_req   = !ld_req && st_pend && st.strb != '0;
   assign st_fire  = st_req && req_ready;
   assign st_split = st.strb[15:8] != '0;
-  assign st_last  = st_fire && (!st_split || st_half);
+  assign st_last  = (st_fire && (!st_split || st_half)) || (st_pend && st.strb == '0);
 
   assign req_valid = ld_req || st_req;
   assign req_we    = !ld_req;
   assign req_wdata = st.data;
   assign req_wstrb = st_half ? st.strb[15:8] : st.strb[7:0];
   assign req_addr  = {ld_req ? ld.addr[63:3] + 61'(ld_half) : st.word + 61'(st_half), 3'b000};
+
+  // ------------------------------------------------------------------- atomics
+  // The reservation is the exact address of the last LR. Nothing but an SC
+  // ends it: no other agent writes to this memory.
+  logic resv_valid, resv_hit, amo_calc, amo_w;
+  logic [63:0] resv_addr, amo_rs2, amo_result, amo_new;
+  logic [4:0] amo_op;
+
+  assign resv_hit = resv_valid && resv_addr == ld.addr;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) resv_valid <= 1'b0;
+    else if (sc_fire) resv_valid <= 1'b0;
+    else if (ld_fire && ld.atomic && ld.funct5 == 5'b00010) resv_valid <= 1'b1;
+  end
+  always_ff @(posedge clk) begin
+    if (ld_fire && ld.atomic) begin
+      if (ld.funct5 == 5'b00010) resv_addr <= ld.addr;
+      amo_op <= ld.funct5;
+      amo_w  <= !ld.funct3[0];
+    end
+  end
+
+  // One cycle after the old value arrives, it is in wb_data.
+  assign amo_rs2 = !amo_w ? st.data
+                 : st.strb[0] ? {{32{st.data[31]}}, st.data[31:0]}
+                              : {{32{st.data[63]}}, st.data[63:32]};
+  rv_amo_alu u_amo (.funct5(amo_op), .mem(wb_data), .rs2(amo_rs2), .result(amo_result));
+  assign amo_new = amo_w ? {2{amo_result[31:0]}} : amo_result;
 
   // ------------------------------------------------------------------- results
   rsp_ent_t re;
@@ -210,9 +254,10 @@ module p_lsu
   assign rsp_live = rsp_valid && !re.dead && !re.part && !killed(flush, re.rob, rob_head);
 
   always_comb begin
-    if (ld_fwd) raw = 64'({2{fwd_data}} >> {ld.addr[2:0], 3'b000});
+    if (sc_fire) raw = {63'b0, !resv_hit};
+    else if (ld_fwd) raw = 64'({2{fwd_data}} >> {ld.addr[2:0], 3'b000});
     else raw = 64'({rsp_rdata, re.second ? first : rsp_rdata} >> {re.offset, 3'b000});
-    res_f3 = ld_fwd ? ld.funct3 : re.funct3;
+    res_f3 = ld_now ? ld.funct3 : re.funct3;
     case (res_f3)
       3'd0: res = {{56{raw[7]}}, raw[7:0]};
       3'd1: res = {{48{raw[15]}}, raw[15:0]};
@@ -224,18 +269,19 @@ module p_lsu
     endcase
   end
 
-  assign wb_next_we   = ld_fwd ? ld.rd_we : rsp_live && re.rd_we;
-  assign wb_next_pdst = ld_fwd ? ld.pdst : re.pdst;
+  assign wb_next_we   = ld_now ? ld.rd_we : rsp_live && re.rd_we;
+  assign wb_next_pdst = ld_now ? ld.pdst : re.pdst;
 
   always_ff @(posedge clk) begin
     wb_we   <= wb_next_we;
     wb_pdst <= wb_next_pdst;
-    wb_rob  <= ld_fwd ? ld.rob : re.rob;
+    wb_rob  <= ld_now ? ld.rob : re.rob;
     wb_data <= res;
     if (rsp_valid && re.part) first <= rsp_rdata;
     for (int i = 0; i < 8; i++) if (killed(flush, rq[i].rob, rob_head)) rq[i].dead <= 1'b1;
     if (ld_fire)
-      rq[rq_tail] <= {1'b0, ld.split && !ld_half, ld_half, ld.funct3, ld.addr[2:0], ld.rob,
+      rq[rq_tail] <= {1'b0, ld.split && !ld_half, ld_half, ld.atomic && ld.funct5 != 5'b00010,
+                      ld.funct3, ld.addr[2:0], ld.rob,
                       ld.pdst, ld.rd_we};
   end
 
@@ -255,16 +301,19 @@ module p_lsu
       rq_tail  <= '0;
       rq_count <= '0;
       wb_valid <= 1'b0;
+      amo_calc <= 1'b0;
     end else begin
-      wb_valid <= ld_fwd || rsp_live;
+      wb_valid <= ld_now || rsp_live;
+      amo_calc <= rsp_live && re.amo;
 
-      if (agu_valid && agu_op.store) sq_known[agu_op.sq[SqW-1:0]] <= 1'b1;
-      if (agu_valid && !agu_op.store) begin
+      if (agu_valid && agu_op.store && !agu_op.load) sq_known[agu_op.sq[SqW-1:0]] <= 1'b1;
+      if (sc_fire || amo_calc) sq_known[sq_head[SqW-1:0]] <= 1'b1;
+      if (agu_valid && agu_op.load) begin
         lq_known[agu_op.lq[LqW-1:0]] <= 1'b1;
         lq_done[agu_op.lq[LqW-1:0]]  <= agu_fault;
       end
       if (ld_fire) ld_half <= ld.split && !ld_half;
-      if (ld_fwd || (ld_fire && (!ld.split || ld_half))) lq_done[sel] <= 1'b1;
+      if (ld_now || (ld_fire && (!ld.split || ld_half))) lq_done[sel] <= 1'b1;
       if (st_fire) st_half <= st_split && !st_half;
 
       // New entries, at most one per slot
@@ -298,6 +347,9 @@ module p_lsu
 
   assert property (@(posedge clk) disable iff (!rst_n) lq_count <= lq_id_t'(LQ_DEPTH));
   assert property (@(posedge clk) disable iff (!rst_n) sq_count <= sq_id_t'(SQ_DEPTH));
+  // An atomic changes its store before that store can be written.
+  assert property (@(posedge clk) disable iff (!rst_n)
+                   sc_fire || amo_calc |-> sq_count != '0 && !st_pend);
   assert property (@(posedge clk) disable iff (!rst_n) rsp_valid |-> rq_count != '0);
   assert property (@(posedge clk) disable iff (!rst_n)
                    sq_id_t'(sq_cmt - sq_head) <= sq_count);

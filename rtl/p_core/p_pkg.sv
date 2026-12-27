@@ -71,7 +71,10 @@ package p_pkg;
   typedef struct packed {
     logic [11:0] imm;
     logic [2:0]  funct3;
+    logic        load;    // both are set for SC and AMOs
     logic        store;
+    logic        atomic;
+    logic [4:0]  funct5;  // of atomics
     lq_id_t      lq;   // loads: own entry
     sq_id_t      sq;   // stores: own entry; loads: first younger store
   } mem_op_t;

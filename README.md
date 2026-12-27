@@ -24,6 +24,7 @@ git clone https://github.com/riscv-software-src/riscv-isa-sim ~/rv64-tools/riscv
 cd ~/rv64-tools/riscv-isa-sim
 git checkout 7d673bdd2582a39e39d128167c80d0e068124f5d
 git submodule update --init --recursive
+git apply <이 저장소>/tools/spike-reservation.patch   # LR/SC 비교에 필요. 이유는 설계 계획 7장
 mkdir ../build-spike && cd ../build-spike
 ../riscv-isa-sim/configure --prefix=$HOME/rv64-tools/spike && make -j8 && make install
 ```
@@ -45,7 +46,7 @@ make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 3�
 
 코어별 필수 테스트 목록은 `tb/<코어>/required.list`에 있다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다. 모든 코어 테스트는 빠른 메모리(fast)와, 느리고 무작위로 멈추는 메모리(slow)에서 각각 실행한다.
 
-랜덤 테스트가 실패하면 시드가 출력된다. `make -C sim rand RAND_SEEDS=시드:1`로 다시 실행할 수 있고, 프로그램은 `build/rand/`에 남는다.
+랜덤 테스트가 실패하면 시드가 출력된다. `make -C sim rand_p_core RAND_SEEDS=시드:1`(또는 `rand_e_core`)로 다시 실행할 수 있고, 프로그램은 `build/rand/` 아래에 남는다.
 
 ## 현황 페이지
 

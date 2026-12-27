@@ -1,8 +1,11 @@
 // RV64IM + Zicsr + Zifencei decoder. Every encoding that is not implemented
-// raises `illegal`, and then no other control signal is set.
+// raises `illegal`, and then no other control signal is set. EXT_A adds the A
+// extension.
 module rv_decoder
   import rv_pkg::*;
-(
+#(
+    parameter bit EXT_A = 1'b0
+) (
     input  logic [31:0] instr,
     output dec_t        dec
 );
@@ -120,7 +123,27 @@ module rv_decoder
           d.illegal = opcode[3] && !funct3[2] && funct3 != 3'b000;
         end
       end
-      7'b0001111: begin  // MISC-MEM: FENCE is a no-op in an in-order memory pipe
+      7'b0101111: begin  // AMO
+        d.rd_we   = 1'b1;
+        d.use_rs1 = 1'b1;
+        d.use_rs2 = 1'b1;
+        d.load    = 1'b1;
+        d.store   = 1'b1;
+        d.atomic  = 1'b1;
+        d.illegal = funct3[2:1] != 2'b01;
+        case (instr[31:27])
+          5'b00010: begin  // LR
+            d.use_rs2 = 1'b0;
+            d.store   = 1'b0;
+            if (instr[24:20] != 5'd0) d.illegal = 1'b1;
+          end
+          5'b00011, 5'b00001, 5'b00000, 5'b00100, 5'b01100, 5'b01000,
+          5'b10000, 5'b10100, 5'b11000, 5'b11100: ;  // SC and AMOs
+          default: d.illegal = 1'b1;
+        endcase
+        if (!EXT_A) d.illegal = 1'b1;
+      end
+      7'b0001111: begin  // MISC-MEM: FENCE is a no-op, no other agent sees the memory
         d.fence_i = funct3 == 3'b001;
         d.illegal = funct3[2:1] != 2'b00;
       end

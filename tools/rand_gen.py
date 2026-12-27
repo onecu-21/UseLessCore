@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Print a random RV64IM test program. The same seed gives the same program.
+"""Print a random test program for a machine-mode core with RV64IM, and
+with A if MARCH has it. The same arguments give the same program.
 
 The program always terminates: branches go forward except for counted loops,
 and calls go to leaf functions. Memory accesses hit a few small windows, so
 overlaps, misaligned accesses and cache conflicts are common.
 
-usage: rand_gen.py SEED
+usage: rand_gen.py SEED MARCH
 """
 import random
 import sys
@@ -18,6 +19,7 @@ RI = "addi slti sltiu xori ori andi addiw".split()
 MD = "mul mulh mulhsu mulhu mulw div divu rem remu divw divuw remw remuw".split()
 # Operands where multiply and divide have special cases
 EDGES = [0, 1, 2, 3, 2**64 - 1, 2**64 - 2, 2**63, 2**63 - 1, 2**31, 2**31 - 1, 2**64 - 2**31, 2**32]
+AMOS = "amoswap amoadd amoxor amoand amoor amomin amomax amominu amomaxu".split()
 BR = "beq bne blt bge bltu bgeu".split()
 LOADS = "lb lbu lh lhu lw lwu ld".split()
 STORES = "sb sh sw sd".split()
@@ -26,13 +28,15 @@ WINDOWS = [i * 4096 + 0x340 for i in range(12)]
 
 
 class Gen:
-    def __init__(self, seed):
+    def __init__(self, seed, march):
+        self.ext_a = "a" in march.split("_")[0][4:]
         self.r = random.Random(seed)
         self.out, self.labels = [], 0
         # Each program has its own mix, so some seeds stress one area.
-        self.weights = [self.r.choice((1, 3, 8)) for _ in range(10)]
+        self.weights = [self.r.choice((1, 3, 8)) for _ in range(11)]
         self.weights[7] = self.r.choice((0, 0, 1))  # traps
         self.weights[8] = self.r.choice((0, 0, 1))  # CSR, fence
+        self.weights[10] *= self.ext_a
         # A small register pool gives long dependency chains.
         self.regs = self.r.sample(FREE, self.r.choice((4, 8, 22)))
         self.windows = self.r.sample(WINDOWS, self.r.choice((1, 2, 12)))
@@ -96,6 +100,41 @@ class Gen:
             if r.random() < 0.5:
                 where = f"{r.randrange(-24, 40)}(x5)"
 
+    def atomic(self):
+        r = self.r
+        self.emit(f"li x5, {r.choice(self.windows) + 8 * r.randrange(-3, 5)}")
+        self.emit("add x5, x5, x2")
+        for _ in range(r.randint(1, 4)):
+            size, k = r.choice("wd"), r.random()
+            order = r.choice(("", "", ".aq", ".rl", ".aqrl"))
+            if k < 0.45:
+                self.emit(f"{r.choice(AMOS)}.{size}{order} {self.dst()}, {self.src()}, (x5)")
+            elif k < 0.75:
+                self.emit(f"lr.{size}{order} {self.dst()}, (x5)")
+                for _ in range(r.choice((0, 0, 1, 3))):
+                    self.near()
+                if r.random() < 0.2:
+                    # Not the reserved address; the next page has the same offset
+                    self.emit(r.choice(("li x6, 8", "li x6, 4096")))
+                    self.emit("add x5, x5, x6")
+                size = r.choice((size, size, size, "w", "d"))
+                self.emit(f"sc.{size}{order} {self.dst()}, {self.src()}, (x5)")
+            elif k < 0.85:
+                self.emit(f"sc.{size}{order} {self.dst()}, {self.src()}, (x5)")
+            else:
+                self.near()
+
+    def near(self):
+        """An access that may overlap the word at x5, or an ALU instruction."""
+        r = self.r
+        k = r.random()
+        if k < 0.4:
+            self.emit(f"{r.choice(STORES)} {self.src()}, {r.randrange(-8, 9)}(x5)")
+        elif k < 0.8:
+            self.emit(f"{r.choice(LOADS)} {self.dst()}, {r.randrange(-8, 9)}(x5)")
+        else:
+            self.alu()
+
     def skip(self):
         end = self.label()
         self.emit(f"{self.r.choice(BR)} {self.src()}, {self.src()}, {end}")
@@ -135,12 +174,22 @@ class Gen:
     def trap(self):
         r = self.r
         d = self.dst()
+        if self.ext_a and r.random() < 0.4:
+            # No memory there, or misaligned
+            self.emit(r.choice(("li x5, 0x40000000", "addi x5, x2, 1", "addi x5, x2, 2")))
+            self.emit(r.choice((f"amoadd.w {d}, {self.src()}, (x5)", f"lr.d {d}, (x5)",
+                                f"sc.w {d}, {self.src()}, (x5)", f"amomaxu.d {d}, x5, (x5)")))
+            return
+        if not self.ext_a and r.random() < 0.2:
+            self.emit(r.choice((".word 0x00b5352f", ".word 0x1005252f")))  # amoadd.d, lr.w
+            return
         self.emit("li x5, 0x40000000")
         # No ecall: the test environment uses it to end the program.
         self.emit(r.choice(("ebreak", ".word 0", ".word 0xffffffff", ".word 0x036b1cbb", f"ld {d}, 0(x5)",
                             f"sb {self.reg()}, 5(x5)", f"csrrw {d}, mhartid, x5",
                             f"csrr {d}, 0x5c0", f"jalr {d}, 2(x5)",
-                            "beq x0, x0, .+6", "bne x0, x0, .+6")))
+                            "beq x0, x0, .+6", "bne x0, x0, .+6",
+                            ".word 0x28b5352f")))  # amocas.d
 
     def system(self):
         r = self.r
@@ -172,7 +221,7 @@ class Gen:
 
     def block(self, n):
         kinds = (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump, self.alu,
-                 self.trap, self.system, self.muldiv)
+                 self.trap, self.system, self.muldiv, self.atomic)
         for _ in range(n):
             self.r.choices(kinds, self.weights)[0]()
 
@@ -227,4 +276,4 @@ class Gen:
 
 
 if __name__ == "__main__":
-    sys.stdout.write(Gen(int(sys.argv[1])).program())
+    sys.stdout.write(Gen(int(sys.argv[1]), sys.argv[2]).program())

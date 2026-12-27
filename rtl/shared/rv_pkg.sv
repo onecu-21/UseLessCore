@@ -27,6 +27,7 @@ package rv_pkg;
     logic        div;      // and remainder
     logic        load;
     logic        store;
+    logic        atomic;   // LR is also a load, SC and AMOs are load and store
     logic        csr;
     logic        fence_i;
     logic        ecall;
