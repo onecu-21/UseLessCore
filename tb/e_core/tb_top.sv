@@ -1,7 +1,8 @@
 // E-core testbench: core, arbiter and memory. +trace=FILE writes one line per
 // completed instruction for comparison with Spike.
 module tb_top #(
-    parameter int unsigned MEM_LATENCY = 1
+    parameter int unsigned MEM_LATENCY = 1,
+    parameter int unsigned MEM_STALL   = 0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -37,7 +38,7 @@ module tb_top #(
   );
 
   rv_mem #(
-      .LATENCY(MEM_LATENCY)
+      .LATENCY(MEM_LATENCY), .STALL(MEM_STALL)
   ) u_mem (
       .clk, .rst_n,
       .req_valid(m_req_valid), .req_ready(m_req_ready), .req_we(m_req_we), .req_addr(m_req_addr),

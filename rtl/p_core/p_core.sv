@@ -1,0 +1,556 @@
+// P-core: two-wide, out of order, with physical register renaming.
+//
+//   fetch     p_fetch + instruction cache, into a buffer
+//   decode    p_decode, into the uop queue
+//   dispatch  p_rename; reserves ROB, issue queue and load/store queue entries
+//   issue     p_iq: two integer ports, one memory port
+//   read      physical registers, with bypass from the integer ports
+//   execute   ALUs, branches, CSRs (port 0), address generation (memory port)
+//   commit    in order, up to two per cycle; stores reach the cache after it
+//
+// CSR instructions, MRET and FENCE.I run alone: they wait for an empty ROB
+// and hold back everything younger until they commit.
+module p_core
+  import rv_pkg::*;
+  import p_pkg::*;
+#(
+    parameter logic [63:0] RESET_PC = 64'h8000_0000,
+    parameter logic [63:0] HART_ID  = 64'd0,
+    parameter logic [63:0] RAM_BASE = 64'h8000_0000,  // anything else faults
+    parameter logic [63:0] RAM_SIZE = 64'h20_0000
+) (
+    input  logic        clk,
+    input  logic        rst_n,
+
+    output logic        i_req_valid,
+    input  logic        i_req_ready,
+    output logic [63:0] i_req_addr,
+    input  logic        i_rsp_valid,
+    input  logic [63:0] i_rsp_rdata,
+
+    output logic        d_req_valid,
+    input  logic        d_req_ready,
+    output logic        d_req_we,
+    output logic [63:0] d_req_addr,
+    output logic [63:0] d_req_wdata,
+    output logic [ 7:0] d_req_wstrb,
+    input  logic        d_rsp_valid,
+    input  logic [63:0] d_rsp_rdata
+);
+  localparam int unsigned RobW = $clog2(ROB_DEPTH);
+
+  flush_t flush;
+  logic [63:0] flush_pc;
+  rob_id_t rob_head, rob_tail, rob_count;
+
+  // -------------------------------------------------------- fetch and decode
+  logic d_redirect, fe_redirect;
+  logic [63:0] d_redirect_pc;
+  ghr_t d_redirect_ghr;
+  train_t d_train, x_train;
+
+  logic ic_req_valid, ic_req_ready, ic_req_err, ic_rsp_valid, ic_rsp_err;
+  logic [63:0] ic_req_addr, ic_rsp_rdata;
+  logic [1:0] f_push, ib_valid, ib_pop, uq_push, uq_valid, uq_pop;
+  finstr_t [1:0] f_data, ib_data;
+  uop_t [1:0] d_data, u;
+  logic [$clog2(IBUF_DEPTH):0] ib_count;
+  logic [$clog2(UOPQ_DEPTH):0] uq_count;
+  logic uq_room, ic_inval;
+
+  // Mispredicted branch, one cycle after it executed
+  typedef struct packed {
+    logic        valid;
+    rob_id_t     rob;
+    ck_id_t      ck;
+    logic [63:0] target;
+    ghr_t        ghr;
+    ras_ptr_t    ras_ptr;
+  } br_t;
+  br_t br;
+
+  assign fe_redirect = flush.valid || d_redirect;
+
+  p_fetch #(
+      .RESET_PC(RESET_PC), .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE)
+  ) u_fetch (
+      .clk, .rst_n,
+      .redirect(fe_redirect),
+      .redirect_pc(flush.valid ? flush_pc : d_redirect_pc),
+      .redirect_ghr(!flush.valid ? d_redirect_ghr : flush.all ? '0 : br.ghr),
+      .train(x_train.valid ? x_train : d_train),
+      .req_valid(ic_req_valid), .req_ready(ic_req_ready), .req_err(ic_req_err),
+      .req_addr(ic_req_addr),
+      .rsp_valid(ic_rsp_valid), .rsp_rdata(ic_rsp_rdata), .rsp_err(ic_rsp_err),
+      .push_n(f_push), .push_data(f_data), .ibuf_count(ib_count)
+  );
+
+  logic ic_wr_idle, ic_m_we;
+  logic [63:0] ic_m_wdata;
+  logic [7:0] ic_m_wstrb;
+  p_cache u_icache (
+      .clk, .rst_n, .inval(ic_inval), .wr_idle(ic_wr_idle),
+      .req_valid(ic_req_valid), .req_ready(ic_req_ready), .req_we(1'b0), .req_err(ic_req_err),
+      .req_addr(ic_req_addr), .req_wdata('0), .req_wstrb('0),
+      .rsp_valid(ic_rsp_valid), .rsp_rdata(ic_rsp_rdata), .rsp_err(ic_rsp_err),
+      .m_req_valid(i_req_valid), .m_req_ready(i_req_ready), .m_req_we(ic_m_we),
+      .m_req_addr(i_req_addr), .m_req_wdata(ic_m_wdata), .m_req_wstrb(ic_m_wstrb),
+      .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
+  );
+
+  p_fifo2 #(
+      .W($bits(finstr_t)), .DEPTH(IBUF_DEPTH)
+  ) u_ibuf (
+      .clk, .rst_n, .flush(fe_redirect), .push_n(f_push), .push_data(f_data),
+      .pop_n(ib_pop), .valid(ib_valid), .data(ib_data), .count(ib_count)
+  );
+
+  p_decode u_decode (
+      .clk, .rst_n,
+      .flush(flush.valid), .flush_ras(br.ras_ptr), .flush_ras_valid(!flush.all),
+      .in_valid(ib_valid), .in(ib_data), .pop_n(ib_pop),
+      .out_room(uq_room), .push_n(uq_push), .out(d_data),
+      .redirect(d_redirect), .redirect_pc(d_redirect_pc), .redirect_ghr(d_redirect_ghr),
+      .train(d_train)
+  );
+
+  assign uq_room = uq_count <= ($clog2(UOPQ_DEPTH) + 1)'(UOPQ_DEPTH - 2);
+  p_fifo2 #(
+      .W($bits(uop_t)), .DEPTH(UOPQ_DEPTH)
+  ) u_uopq (
+      .clk, .rst_n, .flush(flush.valid), .push_n(uq_push), .push_data(d_data),
+      .pop_n(uq_pop), .valid(uq_valid), .data(u), .count(uq_count)
+  );
+
+  // ---------------------------------------------------------------- dispatch
+  logic [1:0] is_exc, is_sys, is_int, is_mem, has_ck, go, rd_we;
+  logic go0, res_ok, sys_ok, sys_busy, rn_ok, iqi_room, iqm_room, ls_room, sq_empty, dc_wr_idle;
+  logic [1:0] is_load, is_store;
+  preg_t [1:0] ps1, ps2, pdst, pold;
+  logic [1:0] rdy1, rdy2;
+  ck_id_t ck;
+  rob_id_t [1:0] rob_id;
+  lq_id_t lq_tail, flush_lq;
+  sq_id_t sq_tail, flush_sq;
+  lq_id_t [1:0] lq_id, lq_next;
+  sq_id_t [1:0] sq_id, sq_next;
+  logic [2:0] wake_valid;
+  preg_t [2:0] wake_preg;
+
+  always_comb begin
+    for (int i = 0; i < 2; i++) begin
+      is_exc[i]   = u[i].fetch_err || u[i].dec.illegal || u[i].dec.ecall || u[i].dec.ebreak;
+      is_sys[i]   = u[i].dec.csr || u[i].dec.mret || u[i].dec.fence_i;
+      is_load[i]  = u[i].dec.load;
+      is_store[i] = u[i].dec.store;
+      is_mem[i]   = is_load[i] || is_store[i];
+      has_ck[i]   = u[i].dec.branch || u[i].dec.jalr;
+      rd_we[i]    = u[i].dec.rd_we;
+      // The rest (FENCE, WFI, writes to x0) has nothing to execute.
+      is_int[i]   = !is_mem[i] && (rd_we[i] || has_ck[i] || u[i].dec.jal || u[i].dec.csr);
+    end
+  end
+
+  assign rob_count = rob_tail - rob_head;
+  assign res_ok = rob_count <= rob_id_t'(ROB_DEPTH - 2) && rn_ok && iqi_room && iqm_room && ls_room;
+  assign sys_ok = rob_count == '0 && (!u[0].dec.fence_i || (sq_empty && dc_wr_idle));
+  assign go0    = uq_valid[0] && res_ok && !flush.valid && !sys_busy && (!is_sys[0] || sys_ok);
+  assign go     = {go0 && uq_valid[1] && is_sys == '0 && has_ck != 2'b11, go0};
+  assign uq_pop = 2'(go[0]) + 2'(go[1]);
+
+  assign rob_id  = {rob_id_t'(rob_tail + 1'b1), rob_tail};
+  assign lq_id   = {lq_id_t'(lq_tail + lq_id_t'(is_load[0])), lq_tail};
+  assign sq_id   = {sq_id_t'(sq_tail + sq_id_t'(is_store[0])), sq_tail};
+  assign lq_next = {lq_id_t'(lq_id[1] + lq_id_t'(is_load[1])), lq_id[1]};
+  assign sq_next = {sq_id_t'(sq_id[1] + sq_id_t'(is_store[1])), sq_id[1]};
+
+  logic [1:0] c_valid, c_we, c_ck;
+  logic [1:0][4:0] c_rd;
+  preg_t [1:0] c_pdst, c_pold;
+  rob_ent_t [1:0] c_ent;
+  logic rn_all_free;
+
+  p_rename u_rename (
+      .clk, .rst_n, .flush, .ok(rn_ok), .valid(go),
+      .rs1({u[1].instr[19:15], u[0].instr[19:15]}), .rs2({u[1].instr[24:20], u[0].instr[24:20]}),
+      .rd({u[1].instr[11:7], u[0].instr[11:7]}), .rd_we, .ckpt(has_ck), .lq_next, .sq_next,
+      .ps1, .ps2, .pdst, .pold, .rdy1, .rdy2, .ck, .wake_valid, .wake_preg,
+      .cmt_we(c_we), .cmt_rd(c_rd), .cmt_pdst(c_pdst), .cmt_pold(c_pold), .cmt_ck(c_ck),
+      .flush_lq, .flush_sq, .all_free(rn_all_free)
+  );
+
+  iq_tag_t [1:0] q_tag;
+  int_op_t [1:0] q_int;
+  mem_op_t [1:0] q_mem;
+  always_comb begin
+    for (int i = 0; i < 2; i++) begin
+      q_tag[i].rob        = rob_id[i];
+      q_tag[i].ps1        = ps1[i];
+      q_tag[i].ps2        = ps2[i];
+      q_tag[i].rdy1       = rdy1[i] || !u[i].dec.use_rs1;
+      q_tag[i].rdy2       = rdy2[i] || !u[i].dec.use_rs2;
+      q_tag[i].pdst       = pdst[i];
+      q_tag[i].rd_we      = rd_we[i];
+      q_tag[i].port0_only = has_ck[i] || u[i].dec.jal || u[i].dec.csr;
+      q_int[i].ck         = ck;
+      q_int[i].u          = u[i];
+      q_mem[i].imm        = u[i].dec.imm[11:0];
+      q_mem[i].funct3     = u[i].instr[14:12];
+      q_mem[i].store      = is_store[i];
+      q_mem[i].lq         = lq_id[i];
+      q_mem[i].sq         = sq_id[i];
+    end
+  end
+
+  // ------------------------------------------------------------------- issue
+  logic [1:0] ii_valid, im_valid;
+  iq_tag_t [1:0] ii_tag, im_tag;
+  int_op_t [1:0] ii_op;
+  mem_op_t [1:0] im_op;
+
+  p_iq #(
+      .DEPTH(IQ_INT), .PW($bits(int_op_t)), .DUAL(1'b1)
+  ) u_iq_int (
+      .clk, .rst_n, .flush, .rob_head, .room(iqi_room),
+      .enq_valid(go & is_int), .enq_tag(q_tag), .enq_payload(q_int), .wake_valid, .wake_preg,
+      .iss_valid(ii_valid), .iss_tag(ii_tag), .iss_payload(ii_op)
+  );
+  p_iq #(
+      .DEPTH(IQ_MEM), .PW($bits(mem_op_t)), .DUAL(1'b0)
+  ) u_iq_mem (
+      .clk, .rst_n, .flush, .rob_head, .room(iqm_room),
+      .enq_valid(go & is_mem), .enq_tag(q_tag), .enq_payload(q_mem), .wake_valid, .wake_preg,
+      .iss_valid(im_valid), .iss_tag(im_tag), .iss_payload(im_op)
+  );
+
+  // Integer results always arrive two cycles after issue, just in time for the
+  // bypass, so dependents wake up as soon as the producer issues.
+  logic ld_next_we;
+  preg_t ld_next_pdst;
+  assign wake_valid = {ld_next_we, ii_valid[1] && ii_tag[1].rd_we, ii_valid[0] && ii_tag[0].rd_we};
+  assign wake_preg  = {ld_next_pdst, ii_tag[1].pdst, ii_tag[0].pdst};
+
+  // ----------------------------------------------------------- register read
+  // Ports 0 and 1 are the integer ports, port 2 is the memory port.
+  logic [63:0] prf[PREGS];
+  logic [2:0] r_valid, x_valid, x_live;
+  iq_tag_t [2:0] r_tag, x_tag;
+  int_op_t [1:0] r_int, x_int;
+  mem_op_t r_mem, x_mem;
+  logic [2:0][63:0] r_a, r_b, x_a, x_b;
+  logic [1:0][63:0] x_res;
+
+  always_comb begin
+    for (int p = 0; p < 3; p++) begin
+      r_a[p] = r_tag[p].ps1 == '0 ? '0 : prf[r_tag[p].ps1];
+      r_b[p] = r_tag[p].ps2 == '0 ? '0 : prf[r_tag[p].ps2];
+      for (int e = 0; e < 2; e++) begin
+        if (x_valid[e] && x_tag[e].rd_we && x_tag[e].pdst == r_tag[p].ps1) r_a[p] = x_res[e];
+        if (x_valid[e] && x_tag[e].rd_we && x_tag[e].pdst == r_tag[p].ps2) r_b[p] = x_res[e];
+      end
+    end
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      r_valid <= '0;
+      x_valid <= '0;
+    end else begin
+      r_valid <= {im_valid[0], ii_valid};
+      for (int p = 0; p < 3; p++)
+        x_valid[p] <= r_valid[p] && !killed(flush, r_tag[p].rob, rob_head);
+    end
+  end
+  always_ff @(posedge clk) begin
+    r_tag <= {im_tag[0], ii_tag};
+    r_int <= ii_op;
+    r_mem <= im_op[0];
+    x_tag <= r_tag;
+    x_int <= r_int;
+    x_mem <= r_mem;
+    x_a   <= r_a;
+    x_b   <= r_b;
+  end
+
+  always_comb begin
+    for (int p = 0; p < 3; p++) x_live[p] = x_valid[p] && !killed(flush, x_tag[p].rob, rob_head);
+  end
+
+  // --------------------------------------------------------- integer execute
+  logic [1:0][63:0] x_alu;
+  for (genvar p = 0; p < 2; p++) begin : g_alu
+    logic [63:0] opa, opb;
+    always_comb begin
+      case (x_int[p].u.dec.opa_sel)
+        OPA_PC:   opa = x_int[p].u.pc;
+        OPA_ZERO: opa = '0;
+        default:  opa = x_a[p];
+      endcase
+      opb = x_int[p].u.dec.opb_imm ? x_int[p].u.dec.imm : x_b[p];
+    end
+    rv_alu u_alu (.op(x_int[p].u.dec.alu_op), .w(x_int[p].u.dec.alu_w), .a(opa), .b(opb),
+                  .result(x_alu[p]));
+  end
+
+  uop_t b;  // instruction in port 0
+  logic cmp, taken, b_exc, b_mispredict, csr_illegal, csr_go, csr_no_write;
+  logic [63:0] b_sum, b_target, b_next, link, csr_rdata, csr_wdata;
+  assign b = x_int[0].u;
+
+  always_comb begin
+    case (b.instr[14:13])
+      2'b00:   cmp = x_a[0] == x_b[0];
+      2'b10:   cmp = $signed(x_a[0]) < $signed(x_b[0]);
+      default: cmp = x_a[0] < x_b[0];
+    endcase
+    taken = b.dec.jal || b.dec.jalr || (b.dec.branch && (cmp ^ b.instr[12]));
+  end
+  assign b_sum        = (b.dec.jalr ? x_a[0] : b.pc) + b.dec.imm;
+  assign b_target     = {b_sum[63:1], b_sum[0] && !b.dec.jalr};
+  assign link         = b.pc + 64'd4;
+  assign b_next       = taken ? b_target : link;
+  assign b_exc        = taken && b_target[1];
+  assign b_mispredict = (b.dec.branch || b.dec.jalr) && !b_exc && b_next != b.pred_next;
+
+  assign csr_go       = x_live[0] && b.dec.csr && !csr_illegal;
+  assign csr_wdata    = b.instr[14] ? {59'b0, b.instr[19:15]} : x_a[0];
+  assign csr_no_write = b.instr[13] && b.instr[19:15] == 5'd0;
+
+  always_comb begin
+    x_res = x_alu;
+    if (b.dec.jal || b.dec.jalr) x_res[0] = link;
+    if (b.dec.csr) x_res[0] = csr_rdata;
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      br      <= '0;
+      x_train <= '0;
+    end else begin
+      br.valid       <= x_live[0] && b_mispredict;
+      br.rob         <= x_tag[0].rob;
+      br.ck          <= x_int[0].ck;
+      br.target      <= b_next;
+      br.ghr         <= b.dec.branch ? {b.ghr[GHR_W-2:0], taken} : b.ghr;
+      br.ras_ptr     <= b.ras_ptr;
+      x_train.valid  <= x_live[0] && (b.dec.branch || b.dec.jalr) && !b_exc;
+      x_train.cond   <= b.dec.branch;
+      x_train.taken  <= taken;
+      x_train.pc     <= b.pc;
+      x_train.target <= b_target;
+      x_train.ghr    <= b.ghr;
+      x_train.ctr    <= b.ctr;
+    end
+  end
+
+  // ------------------------------------------------------------------ memory
+  logic [63:0] m_addr, m_last, m_tval;
+  logic [2:0] m_len;  // access size - 1
+  logic m_bad_first, m_fault;
+  logic wb_valid, wb_we;
+  preg_t wb_pdst;
+  rob_id_t wb_rob;
+  logic [63:0] wb_data;
+  logic [1:0] cmt_loads, cmt_stores;
+  logic dc_req_valid, dc_req_ready, dc_req_we, dc_rsp_valid, dc_rsp_err;
+  logic [63:0] dc_req_addr, dc_req_wdata, dc_rsp_rdata;
+  logic [7:0] dc_req_wstrb;
+
+  always_comb begin
+    case (x_mem.funct3[1:0])
+      2'd0: m_len = 3'd0;
+      2'd1: m_len = 3'd1;
+      2'd2: m_len = 3'd3;
+      default: m_len = 3'd7;
+    endcase
+  end
+  assign m_addr      = x_a[2] + {{52{x_mem.imm[11]}}, x_mem.imm};
+  assign m_last      = m_addr + 64'(m_len);
+  assign m_bad_first = m_addr - RAM_BASE >= RAM_SIZE;
+  assign m_fault     = m_bad_first || m_last - RAM_BASE >= RAM_SIZE;
+  assign m_tval      = m_bad_first ? m_addr : {m_last[63:3], 3'b000};
+
+  p_lsu u_lsu (
+      .clk, .rst_n, .flush, .flush_lq, .flush_sq, .rob_head,
+      .room(ls_room), .lq_tail, .sq_tail, .disp_load(go & is_load), .disp_store(go & is_store),
+      .agu_valid(x_live[2]), .agu_op(x_mem), .agu_fault(m_fault), .agu_addr(m_addr),
+      .agu_data(x_b[2]), .agu_rob(x_tag[2].rob), .agu_pdst(x_tag[2].pdst),
+      .agu_rd_we(x_tag[2].rd_we),
+      .cmt_loads, .cmt_stores, .sq_empty,
+      .wb_next_we(ld_next_we), .wb_next_pdst(ld_next_pdst),
+      .wb_valid, .wb_we, .wb_pdst, .wb_rob, .wb_data,
+      .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we),
+      .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
+      .rsp_valid(dc_rsp_valid), .rsp_rdata(dc_rsp_rdata)
+  );
+
+  p_cache u_dcache (
+      .clk, .rst_n, .inval(1'b0), .wr_idle(dc_wr_idle),
+      .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_err(1'b0),
+      .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
+      .rsp_valid(dc_rsp_valid), .rsp_rdata(dc_rsp_rdata), .rsp_err(dc_rsp_err),
+      .m_req_valid(d_req_valid), .m_req_ready(d_req_ready), .m_req_we(d_req_we),
+      .m_req_addr(d_req_addr), .m_req_wdata(d_req_wdata), .m_req_wstrb(d_req_wstrb),
+      .m_rsp_valid(d_rsp_valid), .m_rsp_rdata(d_rsp_rdata)
+  );
+
+  always_ff @(posedge clk) begin
+    for (int p = 0; p < 2; p++) if (x_live[p] && x_tag[p].rd_we) prf[x_tag[p].pdst] <= x_res[p];
+    if (wb_valid && wb_we) prf[wb_pdst] <= wb_data;
+  end
+
+  // -------------------------------------------------------------- exceptions
+  // Only the oldest pending exception matters; it is taken at commit.
+  exc_t exc, exc_n;
+  exc_t [1:0] cand;
+  always_comb begin
+    cand[0].valid = x_live[0] && (b_exc || (b.dec.csr && csr_illegal));
+    cand[0].rob   = x_tag[0].rob;
+    cand[0].cause = b_exc ? CAUSE_FETCH_MISALIGNED : CAUSE_ILLEGAL;
+    cand[0].tval  = b_exc ? b_target : {32'b0, b.instr};
+    cand[1].valid = x_live[2] && m_fault;
+    cand[1].rob   = x_tag[2].rob;
+    cand[1].cause = x_mem.store ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
+    cand[1].tval  = m_tval;
+
+    exc_n = exc;
+    if (killed(flush, exc.rob, rob_head)) exc_n.valid = 1'b0;
+    for (int i = 0; i < 2; i++)
+      if (cand[i].valid && (!exc_n.valid || younger(exc_n.rob, cand[i].rob, rob_head)))
+        exc_n = cand[i];
+    // Exceptions known at dispatch are younger than anything in flight.
+    for (int i = 0; i < 2; i++) begin
+      if (go[i] && is_exc[i] && !exc_n.valid) begin
+        exc_n.valid = 1'b1;
+        exc_n.rob   = rob_id[i];
+        exc_n.tval  = '0;
+        if (u[i].fetch_err) begin
+          exc_n.cause = CAUSE_FETCH_ACCESS;
+          exc_n.tval  = u[i].pc;
+        end else if (u[i].dec.illegal) begin
+          exc_n.cause = CAUSE_ILLEGAL;
+          exc_n.tval  = {32'b0, u[i].instr};
+        end else if (u[i].dec.ebreak) begin
+          exc_n.cause = CAUSE_BREAKPOINT;
+          exc_n.tval  = u[i].pc;
+        end else exc_n.cause = CAUSE_ECALL_M;
+      end
+    end
+  end
+
+  // ------------------------------------------------------- reorder buffer
+  rob_ent_t rob[ROB_DEPTH];
+  logic [ROB_DEPTH-1:0] done;
+  rob_ent_t [1:0] rob_new;
+  rob_id_t head1;
+  logic trap, commit_flush, instret_written;
+  logic [63:0] trap_vector, epc;
+
+  always_comb begin
+    for (int i = 0; i < 2; i++) begin
+      rob_new[i].pc      = u[i].pc;
+      rob_new[i].instr   = u[i].instr;
+      rob_new[i].rd_we   = rd_we[i];
+      rob_new[i].pdst    = pdst[i];
+      rob_new[i].pold    = pold[i];
+      rob_new[i].ck      = has_ck[i];
+      rob_new[i].load    = is_load[i];
+      rob_new[i].store   = is_store[i];
+      rob_new[i].mret    = u[i].dec.mret;
+      rob_new[i].fence_i = u[i].dec.fence_i;
+    end
+  end
+
+  assign head1    = rob_head + 1'b1;
+  assign c_ent[0] = rob[rob_head[RobW-1:0]];
+  assign c_ent[1] = rob[head1[RobW-1:0]];
+
+  always_comb begin
+    logic ready0;
+    ready0     = rob_count != '0 && done[rob_head[RobW-1:0]];
+    trap       = ready0 && exc.valid && exc.rob == rob_head;
+    c_valid[0] = ready0 && !trap;
+    // Slot 1 may be on the wrong path of a branch that was just resolved.
+    c_valid[1] = c_valid[0] && rob_count > rob_id_t'(1) && done[head1[RobW-1:0]]
+              && !(exc.valid && exc.rob == head1)
+              && !(br.valid && younger(head1, br.rob, rob_head));
+    for (int i = 0; i < 2; i++) begin
+      c_we[i]   = c_valid[i] && c_ent[i].rd_we;
+      c_ck[i]   = c_valid[i] && c_ent[i].ck;
+      c_rd[i]   = c_ent[i].instr[11:7];
+      c_pdst[i] = c_ent[i].pdst;
+      c_pold[i] = c_ent[i].pold;
+    end
+    cmt_loads  = 2'(c_valid[0] && c_ent[0].load) + 2'(c_valid[1] && c_ent[1].load);
+    cmt_stores = 2'(c_valid[0] && c_ent[0].store) + 2'(c_valid[1] && c_ent[1].store);
+  end
+
+  assign ic_inval     = c_valid[0] && c_ent[0].fence_i;
+  assign commit_flush = trap || (c_valid[0] && (c_ent[0].mret || c_ent[0].fence_i));
+
+  always_comb begin
+    flush.valid = commit_flush || br.valid;
+    flush.all   = commit_flush;
+    flush.rob   = br.rob;
+    flush.ck    = br.ck;
+    if (trap) flush_pc = trap_vector;
+    else if (!commit_flush) flush_pc = br.target;
+    else if (c_ent[0].mret) flush_pc = epc;
+    else flush_pc = c_ent[0].pc + 64'd4;
+  end
+
+  always_ff @(posedge clk) begin
+    for (int i = 0; i < 2; i++) if (go[i]) rob[rob_id[i][RobW-1:0]] <= rob_new[i];
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      rob_head        <= '0;
+      rob_tail        <= '0;
+      done            <= '0;
+      exc             <= '0;
+      sys_busy        <= 1'b0;
+      instret_written <= 1'b0;
+    end else begin
+      exc      <= exc_n;
+      rob_head <= rob_head + rob_id_t'(c_valid[0]) + rob_id_t'(c_valid[1]);
+      if (flush.all) rob_tail <= rob_head + rob_id_t'(c_valid[0]);
+      else if (flush.valid) rob_tail <= br.rob + 1'b1;
+      else rob_tail <= rob_tail + rob_id_t'(go[0]) + rob_id_t'(go[1]);
+
+      for (int p = 0; p < 2; p++) if (x_live[p]) done[x_tag[p].rob[RobW-1:0]] <= 1'b1;
+      if (x_live[2] && (x_mem.store || m_fault)) done[x_tag[2].rob[RobW-1:0]] <= 1'b1;
+      if (wb_valid) done[wb_rob[RobW-1:0]] <= 1'b1;
+      for (int i = 0; i < 2; i++)
+        if (go[i]) done[rob_id[i][RobW-1:0]] <= is_exc[i] || !(is_int[i] || is_mem[i]);
+
+      if (go[0] && is_sys[0]) sys_busy <= 1'b1;
+      else if (c_valid[0] || trap) sys_busy <= 1'b0;
+
+      // A write to minstret already accounts for the writing instruction.
+      if (csr_go && !csr_no_write && b.instr[31:20] == CSR_MINSTRET) instret_written <= 1'b1;
+      else if (c_valid[0]) instret_written <= 1'b0;
+    end
+  end
+
+  rv_csr #(
+      .HART_ID(HART_ID)
+  ) u_csr (
+      .clk, .rst_n,
+      .csr_valid(csr_go), .csr_addr(b.instr[31:20]), .csr_op(b.instr[13:12]),
+      .csr_no_write, .csr_wdata, .csr_rdata, .csr_illegal,
+      .trap_valid(trap), .trap_cause(exc.cause), .trap_pc(c_ent[0].pc), .trap_tval(exc.tval),
+      .mret(c_valid[0] && c_ent[0].mret),
+      .retire(instret_written ? 2'd0 : 2'(c_valid[0]) + 2'(c_valid[1])),
+      .trap_vector, .epc
+  );
+
+  logic unused;
+  assign unused = &{1'b0, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, im_valid, im_tag, im_op,
+                    dc_rsp_err, x_int, x_tag, c_ent, rn_all_free, m_last, b, wb_rob};
+
+  // An empty ROB means every speculative register was returned.
+  assert property (@(posedge clk) disable iff (!rst_n) rob_count == '0 |-> rn_all_free);
+  assert property (@(posedge clk) disable iff (!rst_n) rob_count <= rob_id_t'(ROB_DEPTH));
+  assert property (@(posedge clk) disable iff (!rst_n) !(ic_m_we && i_req_valid));
+endmodule

@@ -211,7 +211,7 @@ module e_core
       .csr_no_write(m_instr[13] && m_instr[19:15] == 5'd0), .csr_wdata(m_wdata),
       .csr_rdata, .csr_illegal,
       .trap_valid(m_trap), .trap_cause, .trap_pc(m_pc), .trap_tval,
-      .mret(m_commit && m_dec.mret), .retire(m_commit), .trap_vector, .epc
+      .mret(m_commit && m_dec.mret), .retire({1'b0, m_commit}), .trap_vector, .epc
   );
 
   // FENCE.I refetches everything after it. Earlier stores already finished.

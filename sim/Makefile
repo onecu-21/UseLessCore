@@ -3,7 +3,11 @@
 #   make -C sim spike       run them on Spike (checks tools, tests and runner)
 #   make -C sim selftest    check the Verilator harness against a dummy DUT
 #   make -C sim e_core      run the E-core's required tests, with Spike comparison
+#   make -C sim p_core      the same for the P-core
+#   make -C sim rand        random programs on both cores, compared with Spike
+#                           (RAND_SEEDS=first:count picks others)
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
+#   make -C sim synth_p_core  the same for the P-core (about three minutes)
 #   make -C sim check       all of the above
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 BUILD     := $(ROOT)/build
@@ -17,19 +21,33 @@ JOBS      ?= 8
 # The v tests need C library headers only; nothing from picolibc is linked.
 TEST_GCC_OPTS := -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -isystem $(PICOLIBC)
 
-VFLAGS := --cc --exe --build -j $(JOBS) --assert -Wall --timing -O3 -CFLAGS "-O2 -std=c++17"
+# SYNCASYNCNET misfires on assertions that use "disable iff (!rst_n)".
+VFLAGS := --cc --exe --build -j $(JOBS) --assert -Wall -Wno-SYNCASYNCNET --timing -O3 -CFLAGS "-O2 -std=c++17"
+
+# Every core runs with two memories, because timing changes expose hazards.
+MEM_fast := -GMEM_LATENCY=1
+MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1
 
 # Tests each core must pass now. These lists only ever grow.
 E_REQUIRED := $(ROOT)/tb/e_core/required.list
-E_SPIKE    := --isa=rv64i_zicsr_zifencei_zicclsm --priv=m --pmpregions=0
+RV64I_SPIKE := --isa=rv64i_zicsr_zifencei_zicclsm --priv=m --pmpregions=0
 E_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_csr.sv rv_mem_arb.sv) \
               $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_core.sv)
+P_REQUIRED := $(ROOT)/tb/p_core/required.list
+P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_csr.sv rv_ram.sv rv_mem_arb.sv) \
+              $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_fetch.sv p_decode.sv \
+                p_rename.sv p_iq.sv p_lsu.sv p_core.sv)
 
 # Our own tests, named dir-p-*, next to the official ones.
 DIRECTED := $(patsubst $(ROOT)/tests/directed/%.S,dir-p-%,$(wildcard $(ROOT)/tests/directed/*.S))
 
-.PHONY: check tests spike selftest e_core synth_e_core clean
-check: spike selftest e_core synth_e_core
+RAND_SEEDS ?= 1:300
+RAND_GCC   := -march=rv64i_zicsr_zifencei -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
+              -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
+              -T$(TESTS_SRC)/env/p/link.ld
+
+.PHONY: check tests spike selftest e_core p_core rand synth_e_core synth_p_core clean
+check: spike selftest e_core p_core rand synth_e_core synth_p_core
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
 	@mkdir -p $(BUILD)
@@ -57,14 +75,25 @@ $(BUILD)/selftest/Vtb_top: $(ROOT)/tb/selftest/tb_top.sv $(ROOT)/tb/rv_mem.sv $(
 selftest: $(BUILD)/selftest/Vtb_top tests
 	python3 $(ROOT)/tb/selftest/run.py $< $(TESTS_OUT)/rv64ui-p-add
 
-$(BUILD)/e_core_lat%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
-	verilator $(VFLAGS) --top-module tb_top -GMEM_LATENCY=$* --Mdir $(@D) $^
+$(BUILD)/e_core_%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
+	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
 
-# Two memory latencies, because timing changes expose hazards.
-e_core: $(BUILD)/e_core_lat1/Vtb_top $(BUILD)/e_core_lat3/Vtb_top tests
-	for l in 1 3; do python3 $(ROOT)/tools/run_tests.py --name e_core_lat$$l --list $(E_REQUIRED) \
-	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/e_core_lat$$l.json \
-	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_lat$$l/Vtb_top $(SPIKE) '$(E_SPIKE)' {elf} || exit 1; done
+e_core: $(BUILD)/e_core_fast/Vtb_top $(BUILD)/e_core_slow/Vtb_top tests
+	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name e_core_$$l --list $(E_REQUIRED) \
+	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/e_core_$$l.json \
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_$$l/Vtb_top $(SPIKE) '$(RV64I_SPIKE)' {elf} || exit 1; done
+
+$(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/tb/p_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
+	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
+
+p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top tests
+	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name p_core_$$l --list $(P_REQUIRED) \
+	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/p_core_$$l.json \
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/p_core_$$l/Vtb_top $(SPIKE) '$(RV64I_SPIKE)' {elf} || exit 1; done
+
+rand: $(foreach s,e_core_fast e_core_slow p_core_fast p_core_slow,$(BUILD)/$(s)/Vtb_top)
+	python3 $(ROOT)/tools/rand_run.py --seeds $(RAND_SEEDS) --out $(BUILD)/rand --jobs $(JOBS) \
+	  --spike $(SPIKE) --spike-args '$(RV64I_SPIKE)' --gcc-args '$(RAND_GCC)' $^
 
 $(BUILD)/synth/e_core.v: $(E_RTL)
 	@mkdir -p $(@D)
@@ -74,5 +103,14 @@ synth_e_core: $(BUILD)/synth/e_core.v
 	yosys -q -l $(BUILD)/synth/e_core.log -p 'read_verilog $<; hierarchy -check -top e_core; script $(ROOT)/sim/synth.ys'
 	@grep -E 'number of cells|Number of cells' $(BUILD)/synth/e_core.log | tail -1
 
+$(BUILD)/synth/p_core.v: $(P_RTL)
+	@mkdir -p $(@D)
+	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
+
+# The RAMs stay black boxes; in a chip they are macros, not gates.
+synth_p_core: $(BUILD)/synth/p_core.v
+	yosys -q -l $(BUILD)/synth/p_core.log -p 'read_verilog $<; hierarchy -check -top p_core; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
+	@grep -E 'umber of cells' $(BUILD)/synth/p_core.log | tail -1
+
 clean:
-	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/e_core_lat* $(BUILD)/synth
+	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/rand $(BUILD)/synth

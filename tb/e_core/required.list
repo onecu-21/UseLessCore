@@ -55,3 +55,4 @@ rv64ui-p-xor
 rv64ui-p-xori
 dir-p-fencei_next
 dir-p-traps
+dir-p-fencei_pending

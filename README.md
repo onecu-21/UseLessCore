@@ -34,14 +34,18 @@ mkdir ../build-spike && cd ../build-spike
 
 ## 테스트
 ```sh
-make -C sim check      # 아래 네 가지를 모두 실행
+make -C sim check      # 아래를 모두 실행
 make -C sim spike      # 공식 테스트 246개를 Spike에서 실행
 make -C sim selftest   # Verilator 하네스 자체 검사 (CPU 없음)
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
-make -C sim synth_e_core  # E-core 합성 확인 (Yosys)
+make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
+make -C sim rand       # 랜덤 프로그램을 두 코어에서 실행하고 Spike와 비교
+make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 3분
 ```
 
-코어별 필수 테스트 목록은 `tb/<코어>/required.list`에 있다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다.
+코어별 필수 테스트 목록은 `tb/<코어>/required.list`에 있다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다. 모든 코어 테스트는 빠른 메모리(fast)와, 느리고 무작위로 멈추는 메모리(slow)에서 각각 실행한다.
+
+랜덤 테스트가 실패하면 시드가 출력된다. `make -C sim rand RAND_SEEDS=시드:1`로 다시 실행할 수 있고, 프로그램은 `build/rand/`에 남는다.
 
 ## 현황 페이지
 

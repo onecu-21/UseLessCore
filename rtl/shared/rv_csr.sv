@@ -4,7 +4,7 @@
 //   csr_valid  a CSR instruction commits (its write happens at the clock edge)
 //   trap_valid the instruction takes an exception instead of committing
 //   mret       an MRET commits
-//   retire     an instruction completes; counts in minstret
+//   retire     number of instructions that complete; counts in minstret
 // `csr_illegal` is combinational, so the core can turn it into a trap in the
 // same cycle and must then keep csr_valid low.
 //
@@ -30,7 +30,7 @@ module rv_csr
     input  logic [63:0] trap_pc,
     input  logic [63:0] trap_tval,
     input  logic        mret,
-    input  logic        retire,
+    input  logic [ 1:0] retire,
     output logic [63:0] trap_vector,
     output logic [63:0] epc
 );
@@ -94,7 +94,7 @@ module rv_csr
     end else begin
       // An explicit write below overrides the increment of the same cycle.
       if (!inhibit_cy) mcycle <= mcycle + 64'd1;
-      if (retire && !inhibit_ir) minstret <= minstret + 64'd1;
+      if (!inhibit_ir) minstret <= minstret + 64'(retire);
 
       if (trap_valid) begin
         mstatus_mpie <= mstatus_mie;

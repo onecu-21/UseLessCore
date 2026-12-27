@@ -7,7 +7,8 @@
 module rv_mem #(
     parameter logic [63:0] BASE       = 64'h8000_0000,
     parameter int unsigned SIZE_WORDS = 1 << 18,  // 2 MiB
-    parameter int unsigned LATENCY    = 1
+    parameter int unsigned LATENCY    = 1,
+    parameter int unsigned STALL      = 0  // refuse requests at random, in bursts
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -40,7 +41,14 @@ module rv_mem #(
   assign offset    = req_addr - BASE;
   assign idx       = offset[3+:IdxW];
   assign in_range  = offset < 64'(SIZE_WORDS) * 64'd8;
-  assign req_ready = rst_n;
+
+  // Pseudo-random, so that runs are repeatable. Ready about half of the time.
+  logic [31:0] lfsr;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) lfsr <= 32'h1;
+    else lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+  end
+  assign req_ready = rst_n && !(STALL != 0 && (lfsr[2:0] == '0 || lfsr[12:11] == '0 || lfsr[20]));
   assign fire      = req_valid && req_ready;
 
   always_ff @(posedge clk) begin
