@@ -1,0 +1,148 @@
+// RV64I + Zicsr + Zifencei decoder. Every encoding that is not implemented
+// raises `illegal`, and then no other control signal is set.
+module rv_decoder
+  import rv_pkg::*;
+(
+    input  logic [31:0] instr,
+    output dec_t        dec
+);
+  logic [6:0] opcode, funct7;
+  logic [2:0] funct3;
+  logic [63:0] imm_i, imm_s, imm_b, imm_u, imm_j;
+
+  assign opcode = instr[6:0];
+  assign funct3 = instr[14:12];
+  assign funct7 = instr[31:25];
+  assign imm_i  = {{52{instr[31]}}, instr[31:20]};
+  assign imm_s  = {{52{instr[31]}}, instr[31:25], instr[11:7]};
+  assign imm_b  = {{52{instr[31]}}, instr[7], instr[30:25], instr[11:8], 1'b0};
+  assign imm_u  = {{32{instr[31]}}, instr[31:12], 12'b0};
+  assign imm_j  = {{44{instr[31]}}, instr[19:12], instr[20], instr[30:21], 1'b0};
+
+  dec_t d;
+
+  always_comb begin
+    d = '0;
+    case (opcode)
+      7'b0110111: begin  // LUI
+        d.rd_we   = 1'b1;
+        d.imm     = imm_u;
+        d.opa_sel = OPA_ZERO;
+        d.opb_imm = 1'b1;
+      end
+      7'b0010111: begin  // AUIPC
+        d.rd_we   = 1'b1;
+        d.imm     = imm_u;
+        d.opa_sel = OPA_PC;
+        d.opb_imm = 1'b1;
+      end
+      7'b1101111: begin  // JAL
+        d.rd_we = 1'b1;
+        d.imm   = imm_j;
+        d.jal   = 1'b1;
+      end
+      7'b1100111: begin  // JALR
+        d.rd_we   = 1'b1;
+        d.use_rs1 = 1'b1;
+        d.imm     = imm_i;
+        d.jalr    = 1'b1;
+        d.illegal = funct3 != 3'b000;
+      end
+      7'b1100011: begin  // branches
+        d.use_rs1 = 1'b1;
+        d.use_rs2 = 1'b1;
+        d.imm     = imm_b;
+        d.branch  = 1'b1;
+        d.illegal = funct3[2:1] == 2'b01;
+      end
+      7'b0000011: begin  // loads
+        d.rd_we   = 1'b1;
+        d.use_rs1 = 1'b1;
+        d.imm     = imm_i;
+        d.opb_imm = 1'b1;
+        d.load    = 1'b1;
+        d.illegal = funct3 == 3'b111;
+      end
+      7'b0100011: begin  // stores
+        d.use_rs1 = 1'b1;
+        d.use_rs2 = 1'b1;
+        d.imm     = imm_s;
+        d.opb_imm = 1'b1;
+        d.store   = 1'b1;
+        d.illegal = funct3[2];
+      end
+      7'b0010011, 7'b0011011: begin  // OP-IMM, OP-IMM-32
+        d.rd_we   = 1'b1;
+        d.use_rs1 = 1'b1;
+        d.imm     = imm_i;
+        d.opb_imm = 1'b1;
+        d.alu_w   = opcode[3];
+        case (funct3)
+          3'b000: d.alu_op = ALU_ADD;
+          3'b001: begin
+            d.alu_op  = ALU_SLL;
+            d.illegal = opcode[3] ? funct7 != 7'b0000000 : funct7[6:1] != 6'b000000;
+          end
+          3'b010: d.alu_op = ALU_SLT;
+          3'b011: d.alu_op = ALU_SLTU;
+          3'b100: d.alu_op = ALU_XOR;
+          3'b101: begin
+            d.alu_op  = funct7[5] ? ALU_SRA : ALU_SRL;
+            d.illegal = {funct7[6], funct7[4:1]} != 5'b0 || (opcode[3] && funct7[0]);
+          end
+          3'b110: d.alu_op = ALU_OR;
+          default: d.alu_op = ALU_AND;
+        endcase
+        // Only ADDIW, SLLIW, SRLIW and SRAIW exist in OP-IMM-32.
+        if (opcode[3] && funct3 != 3'b000 && funct3[1:0] != 2'b01) d.illegal = 1'b1;
+      end
+      7'b0110011, 7'b0111011: begin  // OP, OP-32
+        d.rd_we   = 1'b1;
+        d.use_rs1 = 1'b1;
+        d.use_rs2 = 1'b1;
+        d.alu_w   = opcode[3];
+        case (funct3)
+          3'b000: d.alu_op = funct7[5] ? ALU_SUB : ALU_ADD;
+          3'b001: d.alu_op = ALU_SLL;
+          3'b010: d.alu_op = ALU_SLT;
+          3'b011: d.alu_op = ALU_SLTU;
+          3'b100: d.alu_op = ALU_XOR;
+          3'b101: d.alu_op = funct7[5] ? ALU_SRA : ALU_SRL;
+          3'b110: d.alu_op = ALU_OR;
+          default: d.alu_op = ALU_AND;
+        endcase
+        d.illegal = {funct7[6], funct7[4:0]} != 6'b0
+                 || (funct7[5] && funct3 != 3'b000 && funct3 != 3'b101)
+                 || (opcode[3] && funct3 != 3'b000 && funct3[1:0] != 2'b01);
+      end
+      7'b0001111: begin  // MISC-MEM: FENCE is a no-op in an in-order memory pipe
+        d.fence_i = funct3 == 3'b001;
+        d.illegal = funct3[2:1] != 2'b00;
+      end
+      7'b1110011: begin  // SYSTEM
+        if (funct3 == 3'b000) begin
+          case (instr)
+            32'h0000_0073: d.ecall = 1'b1;
+            32'h0010_0073: d.ebreak = 1'b1;
+            32'h3020_0073: d.mret = 1'b1;
+            32'h1050_0073: ;  // WFI is allowed to be a no-op
+            default: d.illegal = 1'b1;
+          endcase
+        end else begin
+          d.csr     = 1'b1;
+          d.rd_we   = 1'b1;
+          d.use_rs1 = !funct3[2];
+          d.illegal = funct3 == 3'b100;
+        end
+      end
+      default: d.illegal = 1'b1;
+    endcase
+    if (instr[11:7] == 5'd0) d.rd_we = 1'b0;
+    if (d.illegal) begin
+      d         = '0;
+      d.illegal = 1'b1;
+    end
+  end
+
+  assign dec = d;
+endmodule

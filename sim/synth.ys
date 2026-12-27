@@ -1,0 +1,6 @@
+# Generic synthesis: proves the RTL is synthesizable and has no latches.
+# Run through "make synth_e_core".
+synth -flatten
+check -assert
+select -assert-none t:$_DLATCH* t:$dlatch
+stat

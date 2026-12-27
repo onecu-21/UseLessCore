@@ -30,15 +30,18 @@ mkdir ../build-spike && cd ../build-spike
 
 `picolibc`는 `-v-` 테스트가 쓰는 C 헤더 때문에 필요하다. 라이브러리는 링크하지 않는다.
 
-## 테스트
+합성 확인에는 `sv2v`도 필요하다. Ubuntu의 Yosys가 읽지 못하는 SystemVerilog 문법을 Verilog로 바꿔 준다. [sv2v 릴리스](https://github.com/zachjs/sv2v/releases)의 `sv2v-Linux.zip`(확인한 버전: v0.0.13)에서 `sv2v`를 꺼내 `~/rv64-tools/bin/sv2v`에 둔다.
 
+## 테스트
 ```sh
-make -C sim check      # 아래 두 가지를 모두 실행
+make -C sim check      # 아래 네 가지를 모두 실행
 make -C sim spike      # 공식 테스트 246개를 Spike에서 실행
 make -C sim selftest   # Verilator 하네스 자체 검사 (CPU 없음)
+make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
+make -C sim synth_e_core  # E-core 합성 확인 (Yosys)
 ```
 
-코어 테스트는 E1부터 추가한다.
+코어별 필수 테스트 목록은 `tb/<코어>/required.list`에 있다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다.
 
 ## 현황 페이지
 

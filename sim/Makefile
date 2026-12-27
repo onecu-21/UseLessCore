@@ -2,12 +2,15 @@
 #   make -C sim tests       build the official riscv-tests programs
 #   make -C sim spike       run them on Spike (checks tools, tests and runner)
 #   make -C sim selftest    check the Verilator harness against a dummy DUT
+#   make -C sim e_core      run the E-core's required tests, with Spike comparison
+#   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
 #   make -C sim check       all of the above
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 BUILD     := $(ROOT)/build
 TESTS_SRC := $(ROOT)/third_party/riscv-tests
 TESTS_OUT := $(BUILD)/tests
 PICOLIBC  ?= /usr/lib/picolibc/riscv64-unknown-elf/include
+SV2V      ?= $(HOME)/rv64-tools/bin/sv2v
 SPIKE     ?= $(HOME)/rv64-tools/spike/bin/spike
 JOBS      ?= 8
 
@@ -16,14 +19,28 @@ TEST_GCC_OPTS := -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartf
 
 VFLAGS := --cc --exe --build -j $(JOBS) --assert -Wall --timing -O3 -CFLAGS "-O2 -std=c++17"
 
-.PHONY: check tests spike selftest clean
-check: spike selftest
+# Tests each core must pass now. These lists only ever grow.
+E_REQUIRED := $(ROOT)/tb/e_core/required.list
+E_SPIKE    := --isa=rv64i_zicsr_zifencei_zicclsm --priv=m --pmpregions=0
+E_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_csr.sv rv_mem_arb.sv) \
+              $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_core.sv)
+
+# Our own tests, named dir-p-*, next to the official ones.
+DIRECTED := $(patsubst $(ROOT)/tests/directed/%.S,dir-p-%,$(wildcard $(ROOT)/tests/directed/*.S))
+
+.PHONY: check tests spike selftest e_core synth_e_core clean
+check: spike selftest e_core synth_e_core
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
 	@mkdir -p $(BUILD)
 	python3 $< $(TESTS_SRC)/isa > $@.tmp && mv $@.tmp $@
 
-tests: $(BUILD)/tests.list
+$(TESTS_OUT)/dir-p-%: $(ROOT)/tests/directed/%.S
+	@mkdir -p $(TESTS_OUT)
+	riscv64-unknown-elf-gcc -march=rv64g -mabi=lp64d $(TEST_GCC_OPTS) -Wl,--no-warn-rwx-segments \
+	  -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar -T$(TESTS_SRC)/env/p/link.ld $< -o $@
+
+tests: $(BUILD)/tests.list $(addprefix $(TESTS_OUT)/,$(DIRECTED))
 	@mkdir -p $(TESTS_OUT)
 	$(MAKE) -s -j$(JOBS) -C $(TESTS_OUT) -f $(TESTS_SRC)/isa/Makefile \
 	  src_dir=$(TESTS_SRC)/isa XLEN=64 RISCV_GCC_OPTS='$(TEST_GCC_OPTS)' $$(cat $<)
@@ -40,5 +57,22 @@ $(BUILD)/selftest/Vtb_top: $(ROOT)/tb/selftest/tb_top.sv $(ROOT)/tb/rv_mem.sv $(
 selftest: $(BUILD)/selftest/Vtb_top tests
 	python3 $(ROOT)/tb/selftest/run.py $< $(TESTS_OUT)/rv64ui-p-add
 
+$(BUILD)/e_core_lat%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
+	verilator $(VFLAGS) --top-module tb_top -GMEM_LATENCY=$* --Mdir $(@D) $^
+
+# Two memory latencies, because timing changes expose hazards.
+e_core: $(BUILD)/e_core_lat1/Vtb_top $(BUILD)/e_core_lat3/Vtb_top tests
+	for l in 1 3; do python3 $(ROOT)/tools/run_tests.py --name e_core_lat$$l --list $(E_REQUIRED) \
+	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/e_core_lat$$l.json \
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_lat$$l/Vtb_top $(SPIKE) '$(E_SPIKE)' {elf} || exit 1; done
+
+$(BUILD)/synth/e_core.v: $(E_RTL)
+	@mkdir -p $(@D)
+	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
+
+synth_e_core: $(BUILD)/synth/e_core.v
+	yosys -q -l $(BUILD)/synth/e_core.log -p 'read_verilog $<; hierarchy -check -top e_core; script $(ROOT)/sim/synth.ys'
+	@grep -E 'number of cells|Number of cells' $(BUILD)/synth/e_core.log | tail -1
+
 clean:
-	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest
+	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/e_core_lat* $(BUILD)/synth

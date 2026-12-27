@@ -1,7 +1,7 @@
 {
-  "phase": "M0 완료: 공식 테스트 246개가 기준 모델 Spike에서 모두 통과. CPU 코드는 아직 없음",
+  "phase": "E1 완료: E-core가 RV64I 물리 주소 테스트 55개를 모두 통과. rv64ui의 나머지 55개는 가상 메모리가 필요해 아직 실행하지 않음. P-core는 시작 전",
   "suites": [
-    {"name": "rv64ui", "total": 110, "e_core": null, "p_core": null},
+    {"name": "rv64ui", "total": 110, "e_core": 55, "p_core": null},
     {"name": "rv64um", "total": 26, "e_core": null, "p_core": null},
     {"name": "rv64ua", "total": 38, "e_core": null, "p_core": null},
     {"name": "rv64uf", "total": 22, "e_core": null, "p_core": null},
@@ -13,7 +13,7 @@
   "milestones": [
     {"id": "계획", "core": "공통", "what": "docs/spec_plan.md 작성과 검토", "state": "done"},
     {"id": "M0", "core": "공통", "what": "도구, 테스트 빌드, 하네스, Spike 기준", "state": "done"},
-    {"id": "E1", "core": "E-core", "what": "RV64I, 최소 M 모드", "state": "todo"},
+    {"id": "E1", "core": "E-core", "what": "RV64I, 최소 M 모드", "state": "done"},
     {"id": "P1", "core": "P-core", "what": "RV64I, 비순차 골격", "state": "todo"},
     {"id": "E2", "core": "E-core", "what": "M", "state": "todo"},
     {"id": "P2", "core": "P-core", "what": "M", "state": "todo"},

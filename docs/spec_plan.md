@@ -1,6 +1,6 @@
 # RV64 듀얼 코어 (P-core / E-core) 설계 계획
 
-상태: M0 완료 (2026-12-28). RTL은 아직 없다. 다음 단계는 E1.
+상태: M0, E1 완료 (2026-12-28). E-core가 RV64I를 실행한다. 다음 단계는 P1.
 
 ## 1. 목표
 
@@ -122,8 +122,14 @@
 - 부동소수점은 Berkeley TestFloat 벡터로 추가 확인. riscv-tests의 F/D 테스트만으로는 경계값이 부족하다
 - Verilator lint 경고 0개, 핵심 모듈에 SVA assertion
 
-## 7. 도구
+### 직접 만든 테스트 (`tests/directed/`)
 
+공식 테스트가 놓치는 부분을 채운다. 246개에는 넣지 않고 따로 센다.
+
+- `fencei_next`: `fence.i` 바로 뒤의 명령도 다시 가져오는지 확인. 공식 `fence_i`는 이 버그를 잡지 못한다
+- `traps`: 예외의 원인, `mtval`, `mepc`, 그리고 예외 뒤의 명령이 실행되지 않는지 확인
+
+## 7. 도구
 | 도구 | 용도 | 상태 |
 |---|---|---|
 | Verilator 5.032 | 시뮬레이션, lint | 설치됨 |
@@ -131,12 +137,13 @@
 | picolibc 1.8.10 | `-v-` 테스트용 C 헤더 | 설치됨 |
 | Spike `7d673bd` | 기준 모델 | 소스에서 빌드함 |
 | Yosys 0.52 | 합성 확인, 면적 추정 | 설치됨 |
+| sv2v 0.0.13 | Yosys 0.52가 못 읽는 SystemVerilog 문법 변환 | 설치됨 |
 
 ## 8. 면적 / 주파수 / IPC 비교
 
 | 항목 | E-core | P-core |
 |---|---|---|
-| 면적 | TBD | TBD |
+| 면적 (Yosys 일반 셀) | 22,090 (E1, 레지스터 파일 포함) | TBD |
 | 최대 주파수 | TBD | TBD |
 | IPC (Dhrystone) | TBD | TBD |
 | IPC (CoreMark) | TBD | TBD |
