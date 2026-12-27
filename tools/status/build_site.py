@@ -114,7 +114,7 @@ def main():
         )
     git = subprocess.run(["git", "log", "-1", "--format=%h"], cwd=ROOT, capture_output=True, text=True)
     commit = git.stdout.strip() or "없음"
-    esc = lambda rows: [[html.escape(c) for c in r] for r in rows]
+    esc = lambda rows: [[html.escape(c).replace("-core", "\u2011core") for c in r] for r in rows]
     plan = markdown((ROOT / "docs/spec_plan.md").read_text(encoding="utf-8"))
     page = f"""<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8">
