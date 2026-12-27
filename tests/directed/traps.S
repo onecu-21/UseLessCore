@@ -55,8 +55,12 @@ RVTEST_CODE_BEGIN
   li s4, 0xf14b1cf3
   TRAP(12, CAUSE_ILLEGAL_INSTRUCTION, .word 0xf14b1cf3)  # csrrw s9, mhartid, s6
 
+  # MULHW does not exist.
+  li s4, 0x036b1cbb
+  TRAP(13, CAUSE_ILLEGAL_INSTRUCTION, .word 0x036b1cbb)
+
   # A not-taken branch to a misaligned target must not trap.
-  li TESTNUM, 13
+  li TESTNUM, 14
   li s2, -1
   .word 0x00001363                                       # bne x0, x0, .+6
   li t0, -1

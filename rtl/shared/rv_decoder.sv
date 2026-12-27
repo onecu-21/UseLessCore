@@ -1,4 +1,4 @@
-// RV64I + Zicsr + Zifencei decoder. Every encoding that is not implemented
+// RV64IM + Zicsr + Zifencei decoder. Every encoding that is not implemented
 // raises `illegal`, and then no other control signal is set.
 module rv_decoder
   import rv_pkg::*;
@@ -114,6 +114,11 @@ module rv_decoder
         d.illegal = {funct7[6], funct7[4:0]} != 6'b0
                  || (funct7[5] && funct3 != 3'b000 && funct3 != 3'b101)
                  || (opcode[3] && funct3 != 3'b000 && funct3[1:0] != 2'b01);
+        if (funct7 == 7'b0000001) begin  // M; OP-32 has no MULHW
+          d.mul     = !funct3[2];
+          d.div     = funct3[2];
+          d.illegal = opcode[3] && !funct3[2] && funct3 != 3'b000;
+        end
       end
       7'b0001111: begin  // MISC-MEM: FENCE is a no-op in an in-order memory pipe
         d.fence_i = funct3 == 3'b001;

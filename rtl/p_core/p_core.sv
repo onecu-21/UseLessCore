@@ -5,7 +5,8 @@
 //   dispatch  p_rename; reserves ROB, issue queue and load/store queue entries
 //   issue     p_iq: two integer ports, one memory port
 //   read      physical registers, with bypass from the integer ports
-//   execute   ALUs, branches, CSRs (port 0), address generation (memory port)
+//   execute   ALUs, branches and CSRs (port 0), multiply and divide (port 1),
+//             address generation (memory port)
 //   commit    in order, up to two per cycle; stores reach the cache after it
 //
 // CSR instructions, MRET and FENCE.I run alone: they wait for an empty ROB
@@ -192,6 +193,8 @@ module p_core
       q_tag[i].pdst       = pdst[i];
       q_tag[i].rd_we      = rd_we[i];
       q_tag[i].port0_only = has_ck[i] || u[i].dec.jal || u[i].dec.csr;
+      q_tag[i].late       = u[i].dec.mul || u[i].dec.div;
+      q_tag[i].div        = u[i].dec.div;
       q_int[i].ck         = ck;
       q_int[i].u          = u[i];
       q_mem[i].imm        = u[i].dec.imm[11:0];
@@ -207,11 +210,14 @@ module p_core
   iq_tag_t [1:0] ii_tag, im_tag;
   int_op_t [1:0] ii_op;
   mem_op_t [1:0] im_op;
+  logic md_next_valid, div_busy, div_unit_busy;
+  preg_t md_next_pdst;
 
   p_iq #(
       .DEPTH(IQ_INT), .PW($bits(int_op_t)), .DUAL(1'b1)
   ) u_iq_int (
       .clk, .rst_n, .flush, .rob_head, .room(iqi_room),
+      .port1_booked(md_next_valid), .div_busy,
       .enq_valid(go & is_int), .enq_tag(q_tag), .enq_payload(q_int), .wake_valid, .wake_preg,
       .iss_valid(ii_valid), .iss_tag(ii_tag), .iss_payload(ii_op)
   );
@@ -219,16 +225,22 @@ module p_core
       .DEPTH(IQ_MEM), .PW($bits(mem_op_t)), .DUAL(1'b0)
   ) u_iq_mem (
       .clk, .rst_n, .flush, .rob_head, .room(iqm_room),
+      .port1_booked(1'b0), .div_busy(1'b0),
       .enq_valid(go & is_mem), .enq_tag(q_tag), .enq_payload(q_mem), .wake_valid, .wake_preg,
       .iss_valid(im_valid), .iss_tag(im_tag), .iss_payload(im_op)
   );
 
-  // Integer results always arrive two cycles after issue, just in time for the
-  // bypass, so dependents wake up as soon as the producer issues.
+  // Integer results arrive two cycles after issue, just in time for the bypass,
+  // so dependents wake up as soon as the producer issues. Multiply and divide
+  // results wake them two cycles ahead, in the port 1 slot they booked.
   logic ld_next_we;
   preg_t ld_next_pdst;
-  assign wake_valid = {ld_next_we, ii_valid[1] && ii_tag[1].rd_we, ii_valid[0] && ii_tag[0].rd_we};
-  assign wake_preg  = {ld_next_pdst, ii_tag[1].pdst, ii_tag[0].pdst};
+  assign wake_valid[0] = ii_valid[0] && ii_tag[0].rd_we;
+  assign wake_valid[1] = md_next_valid || (ii_valid[1] && ii_tag[1].rd_we && !ii_tag[1].late);
+  assign wake_valid[2] = ld_next_we;
+  assign wake_preg[0]  = ii_tag[0].pdst;
+  assign wake_preg[1]  = md_next_valid ? md_next_pdst : ii_tag[1].pdst;
+  assign wake_preg[2]  = ld_next_pdst;
 
   // ----------------------------------------------------------- register read
   // Ports 0 and 1 are the integer ports, port 2 is the memory port.
@@ -238,15 +250,22 @@ module p_core
   int_op_t [1:0] r_int, x_int;
   mem_op_t r_mem, x_mem;
   logic [2:0][63:0] r_a, r_b, x_a, x_b;
-  logic [1:0][63:0] x_res;
+
+  // Results of the integer ports; port 1 also delivers multiplies and divides
+  logic md_valid;
+  iq_tag_t md_tag;
+  logic [63:0] md_data;
+  logic [1:0] e_valid, e_live;
+  iq_tag_t [1:0] e_tag;
+  logic [1:0][63:0] e_res;
 
   always_comb begin
     for (int p = 0; p < 3; p++) begin
       r_a[p] = r_tag[p].ps1 == '0 ? '0 : prf[r_tag[p].ps1];
       r_b[p] = r_tag[p].ps2 == '0 ? '0 : prf[r_tag[p].ps2];
       for (int e = 0; e < 2; e++) begin
-        if (x_valid[e] && x_tag[e].rd_we && x_tag[e].pdst == r_tag[p].ps1) r_a[p] = x_res[e];
-        if (x_valid[e] && x_tag[e].rd_we && x_tag[e].pdst == r_tag[p].ps2) r_b[p] = x_res[e];
+        if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == r_tag[p].ps1) r_a[p] = e_res[e];
+        if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == r_tag[p].ps2) r_b[p] = e_res[e];
       end
     end
   end
@@ -317,10 +336,29 @@ module p_core
   assign csr_no_write = b.instr[13] && b.instr[19:15] == 5'd0;
 
   always_comb begin
-    x_res = x_alu;
-    if (b.dec.jal || b.dec.jalr) x_res[0] = link;
-    if (b.dec.csr) x_res[0] = csr_rdata;
+    e_valid = x_valid[1:0];
+    e_tag   = x_tag[1:0];
+    e_res   = x_alu;
+    if (b.dec.jal || b.dec.jalr) e_res[0] = link;
+    if (b.dec.csr) e_res[0] = csr_rdata;
+    if (x_tag[1].late) e_valid[1] = 1'b0;
+    if (md_valid) begin
+      e_valid[1] = 1'b1;
+      e_tag[1]   = md_tag;
+      e_res[1]   = md_data;
+    end
+    for (int p = 0; p < 2; p++) e_live[p] = e_valid[p] && !killed(flush, e_tag[p].rob, rob_head);
   end
+
+  p_muldiv u_muldiv (
+      .clk, .rst_n, .flush, .rob_head,
+      .valid(x_valid[1] && x_tag[1].late), .tag(x_tag[1]), .funct3(x_int[1].u.instr[14:12]),
+      .w(x_int[1].u.dec.alu_w), .a(x_a[1]), .b(x_b[1]), .div_busy(div_unit_busy),
+      .next_valid(md_next_valid), .next_pdst(md_next_pdst),
+      .res_valid(md_valid), .res_tag(md_tag), .res_data(md_data)
+  );
+  // Includes a divide that has issued but not reached the unit yet
+  assign div_busy = div_unit_busy || (r_valid[1] && r_tag[1].div) || (x_valid[1] && x_tag[1].div);
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -395,7 +433,7 @@ module p_core
   );
 
   always_ff @(posedge clk) begin
-    for (int p = 0; p < 2; p++) if (x_live[p] && x_tag[p].rd_we) prf[x_tag[p].pdst] <= x_res[p];
+    for (int p = 0; p < 2; p++) if (e_live[p] && e_tag[p].rd_we) prf[e_tag[p].pdst] <= e_res[p];
     if (wb_valid && wb_we) prf[wb_pdst] <= wb_data;
   end
 
@@ -518,7 +556,7 @@ module p_core
       else if (flush.valid) rob_tail <= br.rob + 1'b1;
       else rob_tail <= rob_tail + rob_id_t'(go[0]) + rob_id_t'(go[1]);
 
-      for (int p = 0; p < 2; p++) if (x_live[p]) done[x_tag[p].rob[RobW-1:0]] <= 1'b1;
+      for (int p = 0; p < 2; p++) if (e_live[p]) done[e_tag[p].rob[RobW-1:0]] <= 1'b1;
       if (x_live[2] && (x_mem.store || m_fault)) done[x_tag[2].rob[RobW-1:0]] <= 1'b1;
       if (wb_valid) done[wb_rob[RobW-1:0]] <= 1'b1;
       for (int i = 0; i < 2; i++)
@@ -547,8 +585,10 @@ module p_core
 
   logic unused;
   assign unused = &{1'b0, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, im_valid, im_tag, im_op,
-                    dc_rsp_err, x_int, x_tag, c_ent, rn_all_free, m_last, b, wb_rob};
+                    dc_rsp_err, x_int, x_tag, x_live[1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob};
 
+  // A booked port 1 slot is never used by another instruction.
+  assert property (@(posedge clk) disable iff (!rst_n) md_valid |-> !x_valid[1] || x_tag[1].late);
   // An empty ROB means every speculative register was returned.
   assert property (@(posedge clk) disable iff (!rst_n) rob_count == '0 |-> rn_all_free);
   assert property (@(posedge clk) disable iff (!rst_n) rob_count <= rob_id_t'(ROB_DEPTH));

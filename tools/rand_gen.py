@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print a random RV64I test program. The same seed gives the same program.
+"""Print a random RV64IM test program. The same seed gives the same program.
 
 The program always terminates: branches go forward except for counted loops,
 and calls go to leaf functions. Memory accesses hit a few small windows, so
@@ -15,6 +15,9 @@ import sys
 FREE = list(range(10, 32))
 RR = "add sub sll slt sltu xor srl sra or and addw subw sllw srlw sraw".split()
 RI = "addi slti sltiu xori ori andi addiw".split()
+MD = "mul mulh mulhsu mulhu mulw div divu rem remu divw divuw remw remuw".split()
+# Operands where multiply and divide have special cases
+EDGES = [0, 1, 2, 3, 2**64 - 1, 2**64 - 2, 2**63, 2**63 - 1, 2**31, 2**31 - 1, 2**64 - 2**31, 2**32]
 BR = "beq bne blt bge bltu bgeu".split()
 LOADS = "lb lbu lh lhu lw lwu ld".split()
 STORES = "sb sh sw sd".split()
@@ -27,7 +30,7 @@ class Gen:
         self.r = random.Random(seed)
         self.out, self.labels = [], 0
         # Each program has its own mix, so some seeds stress one area.
-        self.weights = [self.r.choice((1, 3, 8)) for _ in range(9)]
+        self.weights = [self.r.choice((1, 3, 8)) for _ in range(10)]
         self.weights[7] = self.r.choice((0, 0, 1))  # traps
         self.weights[8] = self.r.choice((0, 0, 1))  # CSR, fence
         # A small register pool gives long dependency chains.
@@ -63,6 +66,15 @@ class Gen:
         else:
             self.emit(f"{r.choice(('lui', 'auipc'))} {self.dst()}, {r.randrange(1 << 20)}")
 
+    def muldiv(self):
+        r = self.r
+        for _ in range(r.randint(1, 4)):
+            if r.random() < 0.3:
+                self.emit(f"li {self.reg()}, {r.choice(EDGES)}")
+            self.emit(f"{r.choice(MD)} {self.dst()}, {self.src()}, {self.src()}")
+            if r.random() < 0.4:
+                self.alu()
+
     def address(self):
         """Return an operand inside a data window, at times data dependent."""
         r = self.r
@@ -88,7 +100,7 @@ class Gen:
         end = self.label()
         self.emit(f"{self.r.choice(BR)} {self.src()}, {self.src()}, {end}")
         for _ in range(self.r.randint(1, 6)):
-            self.r.choice((self.alu, self.alu, self.mem))()
+            self.r.choice((self.alu, self.alu, self.mem, self.muldiv))()
         self.out.append(f"{end}:")
 
     def call(self):
@@ -125,7 +137,7 @@ class Gen:
         d = self.dst()
         self.emit("li x5, 0x40000000")
         # No ecall: the test environment uses it to end the program.
-        self.emit(r.choice(("ebreak", ".word 0", ".word 0xffffffff", f"ld {d}, 0(x5)",
+        self.emit(r.choice(("ebreak", ".word 0", ".word 0xffffffff", ".word 0x036b1cbb", f"ld {d}, 0(x5)",
                             f"sb {self.reg()}, 5(x5)", f"csrrw {d}, mhartid, x5",
                             f"csrr {d}, 0x5c0", f"jalr {d}, 2(x5)",
                             "beq x0, x0, .+6", "bne x0, x0, .+6")))
@@ -160,7 +172,7 @@ class Gen:
 
     def block(self, n):
         kinds = (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump, self.alu,
-                 self.trap, self.system)
+                 self.trap, self.system, self.muldiv)
         for _ in range(n):
             self.r.choices(kinds, self.weights)[0]()
 
@@ -200,7 +212,7 @@ class Gen:
             for name, link in ((f"f{i}", "x1"), (f"f{i}b", "x9")):
                 self.out.append(f"{name}:")
                 for _ in range(r.randint(0, 6)):
-                    r.choice((self.alu, self.alu, self.mem))()
+                    r.choice((self.alu, self.alu, self.mem, self.muldiv))()
                 self.emit(f"jr {link}")
         # Skip the trapping instruction. x4 and x6 are free for the handler.
         self.out += ["  .align 2", "  .globl mtvec_handler", "mtvec_handler:"]

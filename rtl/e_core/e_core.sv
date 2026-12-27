@@ -3,7 +3,7 @@
 //   F  e_fetch: sequential fetch into a FIFO (predict not taken)
 //   D  decode and register read
 //   X  ALU, branch resolution, address generation
-//   M  memory access, CSR access, traps: the commit point
+//   M  memory access, multiply, divide, CSR access, traps: the commit point
 //   W  register write
 //
 // An instruction leaves M only when it is certain to complete or to trap, so
@@ -110,11 +110,11 @@ module e_core
   assign x_r1 = x_instr[19:15];
   assign x_r2 = x_instr[24:20];
 
-  // Forwarding: the newest writer wins, so M is checked before W. Load and CSR
-  // results are only available from W, so their users wait one stage behind.
+  // Forwarding: the newest writer wins, so M is checked before W. Load, CSR,
+  // multiply and divide results are only available from W, so their users wait one stage behind.
   assign x_m_hit1       = m_valid && m_dec.rd_we && x_dec.use_rs1 && m_instr[11:7] == x_r1;
   assign x_m_hit2       = m_valid && m_dec.rd_we && x_dec.use_rs2 && m_instr[11:7] == x_r2;
-  assign m_result_ready = !m_dec.load && !m_dec.csr;
+  assign m_result_ready = !m_dec.load && !m_dec.csr && !m_dec.mul && !m_dec.div;
   assign x_hazard       = (x_m_hit1 || x_m_hit2) && !m_result_ready;
   assign x_rs1_w        = w_valid && w_rd == x_r1 ? w_data : x_rs1_q;
   assign x_rs2_w        = w_valid && w_rd == x_r2 ? w_data : x_rs2_q;
@@ -184,7 +184,30 @@ module e_core
       .rsp_valid(d_rsp_valid), .rsp_rdata(d_rsp_rdata), .rsp_err(d_rsp_err)
   );
 
-  assign m_done = m_valid && (!m_is_mem || lsu_done);
+  // Multiply and divide start on the way into M and cannot be cancelled there.
+  logic mul_done, div_busy, div_done;
+  logic [63:0] mul_result, div_result;
+
+  e_mul u_mul (
+      .clk, .rst_n,
+      .start(x_fire && x_dec.mul), .op(x_instr[13:12]), .w(x_dec.alu_w), .a(x_rs1), .b(x_rs2),
+      .done(mul_done), .result(mul_result)
+  );
+  rv_div #(
+      .BITS(1)
+  ) u_div (
+      .clk, .rst_n, .kill(1'b0),
+      .start(x_fire && x_dec.div), .is_signed(!x_instr[12]), .rem(x_instr[13]), .w(x_dec.alu_w),
+      .a(x_rs1), .b(x_rs2),
+      .busy(div_busy), .done(div_done), .take(1'b1), .result(div_result)
+  );
+
+  always_comb begin
+    m_done = m_valid;
+    if (m_is_mem) m_done = lsu_done;
+    if (m_dec.mul) m_done = m_valid && mul_done;
+    if (m_dec.div) m_done = m_valid && div_done;
+  end
 
   always_comb begin
     m_trap     = m_done;
@@ -226,6 +249,8 @@ module e_core
     m_data = m_result;
     if (m_dec.load) m_data = lsu_rdata;
     if (m_dec.csr) m_data = csr_rdata;
+    if (m_dec.mul) m_data = mul_result;
+    if (m_dec.div) m_data = div_result;
   end
 
   // ------------------------------------------------------- pipeline registers
@@ -278,7 +303,7 @@ module e_core
 
   // Fields of the decoded instruction that only earlier stages need.
   logic unused;
-  assign unused = &{1'b0, m_dec};
+  assign unused = &{1'b0, m_dec, div_busy};
 
   // -------------------------------------------------------------------- trace
   assign trace_valid   = m_commit;

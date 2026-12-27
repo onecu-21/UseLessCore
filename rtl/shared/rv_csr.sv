@@ -14,7 +14,7 @@ module rv_csr
   import rv_pkg::*;
 #(
     parameter logic [63:0] HART_ID = 64'd0,
-    parameter logic [25:0] MISA_EXT = 26'h000_0100  // I
+    parameter logic [25:0] MISA_EXT = 26'h000_1100  // I, M
 ) (
     input  logic        clk,
     input  logic        rst_n,

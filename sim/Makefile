@@ -30,19 +30,19 @@ MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1
 
 # Tests each core must pass now. These lists only ever grow.
 E_REQUIRED := $(ROOT)/tb/e_core/required.list
-RV64I_SPIKE := --isa=rv64i_zicsr_zifencei_zicclsm --priv=m --pmpregions=0
-E_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_csr.sv rv_mem_arb.sv) \
-              $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_core.sv)
+CORE_SPIKE := --isa=rv64im_zicsr_zifencei_zicclsm --priv=m --pmpregions=0
+E_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_csr.sv rv_mem_arb.sv) \
+              $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_core.sv)
 P_REQUIRED := $(ROOT)/tb/p_core/required.list
-P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_csr.sv rv_ram.sv rv_mem_arb.sv) \
+P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_csr.sv rv_ram.sv rv_mem_arb.sv) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_fetch.sv p_decode.sv \
-                p_rename.sv p_iq.sv p_lsu.sv p_core.sv)
+                p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_core.sv)
 
 # Our own tests, named dir-p-*, next to the official ones.
 DIRECTED := $(patsubst $(ROOT)/tests/directed/%.S,dir-p-%,$(wildcard $(ROOT)/tests/directed/*.S))
 
 RAND_SEEDS ?= 1:300
-RAND_GCC   := -march=rv64i_zicsr_zifencei -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
+RAND_GCC   := -march=rv64im_zicsr_zifencei -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
@@ -81,7 +81,7 @@ $(BUILD)/e_core_%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(ROOT)/tb/rv_me
 e_core: $(BUILD)/e_core_fast/Vtb_top $(BUILD)/e_core_slow/Vtb_top tests
 	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name e_core_$$l --list $(E_REQUIRED) \
 	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/e_core_$$l.json \
-	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_$$l/Vtb_top $(SPIKE) '$(RV64I_SPIKE)' {elf} || exit 1; done
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_$$l/Vtb_top $(SPIKE) '$(CORE_SPIKE)' {elf} || exit 1; done
 
 $(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/tb/p_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
 	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
@@ -89,11 +89,11 @@ $(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/tb/p_core/tb_top.sv $(ROOT)/tb/rv_me
 p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top tests
 	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name p_core_$$l --list $(P_REQUIRED) \
 	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/p_core_$$l.json \
-	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/p_core_$$l/Vtb_top $(SPIKE) '$(RV64I_SPIKE)' {elf} || exit 1; done
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/p_core_$$l/Vtb_top $(SPIKE) '$(CORE_SPIKE)' {elf} || exit 1; done
 
 rand: $(foreach s,e_core_fast e_core_slow p_core_fast p_core_slow,$(BUILD)/$(s)/Vtb_top)
 	python3 $(ROOT)/tools/rand_run.py --seeds $(RAND_SEEDS) --out $(BUILD)/rand --jobs $(JOBS) \
-	  --spike $(SPIKE) --spike-args '$(RV64I_SPIKE)' --gcc-args '$(RAND_GCC)' $^
+	  --spike $(SPIKE) --spike-args '$(CORE_SPIKE)' --gcc-args '$(RAND_GCC)' $^
 
 $(BUILD)/synth/e_core.v: $(E_RTL)
 	@mkdir -p $(@D)

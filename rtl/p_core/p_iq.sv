@@ -1,7 +1,7 @@
 // Issue queue. Picks the oldest ready instructions, up to two per cycle.
 //
-// Port 0 can execute everything, port 1 everything except port0_only
-// instructions. With DUAL = 0 only port 0 exists.
+// Port 0 can execute everything except `late` instructions, port 1 everything
+// except port0_only instructions. With DUAL = 0 only port 0 exists.
 module p_iq
   import p_pkg::*;
 #(
@@ -13,6 +13,9 @@ module p_iq
     input  logic               rst_n,
     input  flush_t             flush,
     input  rob_id_t            rob_head,
+
+    input  logic               port1_booked,  // only `late` instructions may use port 1
+    input  logic               div_busy,
 
     output logic               room,       // space for two
     input  logic [1:0]         enq_valid,
@@ -48,10 +51,14 @@ module p_iq
     for (int i = 0; i < DEPTH; i++) req[i] = valid[i] && tag[i].rdy1 && tag[i].rdy2;
     if (flush.valid) req = '0;
     req1 = req;
-    for (int i = 0; i < DEPTH; i++) if (tag[i].port0_only || !DUAL) req1[i] = 1'b0;
+    for (int i = 0; i < DEPTH; i++) begin
+      if (tag[i].port0_only || !DUAL) req1[i] = 1'b0;
+      if (tag[i].late ? tag[i].div && div_busy : port1_booked) req1[i] = 1'b0;
+    end
     // With a single candidate port 0 stays idle, which is harmless.
     pick1 = oldest(req1, older);
     req0  = req & ~pick1;
+    for (int i = 0; i < DEPTH; i++) if (tag[i].late) req0[i] = 1'b0;
     pick0 = oldest(req0, older);
   end
 

@@ -23,6 +23,8 @@ package rv_pkg;
     logic        branch;
     logic        jal;
     logic        jalr;
+    logic        mul;
+    logic        div;      // and remainder
     logic        load;
     logic        store;
     logic        csr;

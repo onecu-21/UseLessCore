@@ -59,6 +59,8 @@ package p_pkg;
     preg_t   pdst;
     logic    rd_we;
     logic    port0_only;
+    logic    late;  // multiply or divide: port 1 only, result not after one cycle
+    logic    div;
   } iq_tag_t;
 
   typedef struct packed {
