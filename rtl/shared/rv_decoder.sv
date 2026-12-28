@@ -1,10 +1,12 @@
 // RV64IM + Zicsr + Zifencei decoder. Every encoding that is not implemented
 // raises `illegal`, and then no other control signal is set. EXT_A adds the A
-// extension.
+// extension, EXT_S the instructions of S mode. The decoder does not know the
+// current mode.
 module rv_decoder
   import rv_pkg::*;
 #(
-    parameter bit EXT_A = 1'b0
+    parameter bit EXT_A = 1'b0,
+    parameter bit EXT_S = 1'b0
 ) (
     input  logic [31:0] instr,
     output dec_t        dec
@@ -153,8 +155,15 @@ module rv_decoder
             32'h0000_0073: d.ecall = 1'b1;
             32'h0010_0073: d.ebreak = 1'b1;
             32'h3020_0073: d.mret = 1'b1;
-            32'h1050_0073: ;  // WFI is allowed to be a no-op
-            default: d.illegal = 1'b1;
+            32'h1050_0073: d.wfi = 1'b1;
+            32'h1020_0073: begin
+              d.sret    = 1'b1;
+              d.illegal = !EXT_S;
+            end
+            default: begin
+              d.sfence  = 1'b1;
+              d.illegal = !EXT_S || funct7 != 7'b0001001 || instr[11:7] != 5'd0;
+            end
           endcase
         end else begin
           d.csr     = 1'b1;

@@ -10,8 +10,8 @@
 // oldest instruction with no older store pending. A crossing store is written
 // in two parts.
 //
-// Atomics run like crossing loads: as the oldest instruction, with all older
-// stores gone. SC and AMOs also own a store queue entry. It becomes known to
+// Atomics and loads from devices run like crossing loads: as the oldest
+// instruction, with all older stores gone. SC and AMOs also own a store queue entry. It becomes known to
 // younger loads once its data is final, and is written after commit like any
 // store. A failed SC leaves an entry without strobes, which writes nothing.
 module p_lsu
@@ -35,6 +35,7 @@ module p_lsu
     input  logic         agu_valid,
     input  mem_op_t      agu_op,
     input  logic         agu_fault,  // the instruction will trap
+    input  logic         agu_io,     // device register: uncached, never speculative
     input  logic [63:0]  agu_addr,
     input  logic [63:0]  agu_data,
     input  rob_id_t      agu_rob,
@@ -57,6 +58,7 @@ module p_lsu
     output logic         req_valid,
     input  logic         req_ready,
     output logic         req_we,
+    output logic         req_unc,
     output logic [63:0]  req_addr,
     output logic [63:0]  req_wdata,
     output logic [ 7:0]  req_wstrb,
@@ -73,6 +75,7 @@ module p_lsu
     logic [2:0]  funct3;
     logic        atomic;
     logic [4:0]  funct5;
+    logic        io;
     sq_id_t      sq;
     rob_id_t     rob;
     preg_t       pdst;
@@ -132,7 +135,8 @@ module p_lsu
     if (sc_fire && !resv_hit) sq[sq_head[SqW-1:0]].strb <= '0;
     if (agu_valid && agu_op.load)
       lq[agu_op.lq[LqW-1:0]] <= {agu_addr, agu_strb[7:0], agu_strb[15:8] != '0, agu_op.funct3,
-                                 agu_op.atomic, agu_op.funct5, agu_op.sq, agu_rob, agu_pdst, agu_rd_we};
+                                 agu_op.atomic, agu_op.funct5, agu_io, agu_op.sq, agu_rob, agu_pdst,
+                                 agu_rd_we};
   end
 
   // ------------------------------------------------------------ load selection
@@ -155,7 +159,7 @@ module p_lsu
     for (int o = LQ_DEPTH - 1; o >= 0; o--) begin
       li = lq_head[LqW-1:0] + LqW'(o);
       if (lq_id_t'(o) < lq_count && lq_known[li] && !lq_done[li]
-          && (lq[li].split || lq[li].atomic ? lq[li].rob == rob_head && lq[li].sq == sq_head
+          && (lq[li].split || lq[li].atomic || lq[li].io ? lq[li].rob == rob_head && lq[li].sq == sq_head
                            : sq_id_t'(lq[li].sq - sq_head) <= known_n)) begin
         sel_valid = 1'b1;
         sel       = li;
@@ -212,6 +216,7 @@ module p_lsu
 
   assign req_valid = ld_req || st_req;
   assign req_we    = !ld_req;
+  assign req_unc   = ld_req && ld.io;
   assign req_wdata = st.data;
   assign req_wstrb = st_half ? st.strb[15:8] : st.strb[7:0];
   assign req_addr  = {ld_req ? ld.addr[63:3] + 61'(ld_half) : st.word + 61'(st_half), 3'b000};
@@ -353,4 +358,7 @@ module p_lsu
   assert property (@(posedge clk) disable iff (!rst_n) rsp_valid |-> rq_count != '0);
   assert property (@(posedge clk) disable iff (!rst_n)
                    sq_id_t'(sq_cmt - sq_head) <= sq_count);
+  // A device register may change when it is read.
+  assert property (@(posedge clk) disable iff (!rst_n)
+                   req_unc |-> ld.rob == rob_head && ld.sq == sq_head);
 endmodule

@@ -2,11 +2,15 @@
 """Print a random test program for a machine-mode core with RV64IM, and
 with A if MARCH has it. The same arguments give the same program.
 
+PRIV is "m" for machine mode only, "su" for a core that also has S and U mode
+and PMP, or "irq" for programs that allow external interrupts at any time: their
+handlers change nothing that the program can see.
+
 The program always terminates: branches go forward except for counted loops,
 and calls go to leaf functions. Memory accesses hit a few small windows, so
 overlaps, misaligned accesses and cache conflicts are common.
 
-usage: rand_gen.py SEED MARCH
+usage: rand_gen.py SEED MARCH PRIV
 """
 import random
 import sys
@@ -24,19 +28,23 @@ BR = "beq bne blt bge bltu bgeu".split()
 LOADS = "lb lbu lh lhu lw lwu ld".split()
 STORES = "sb sh sw sd".split()
 # Same cache set in twelve different pages: more than the eight ways.
+# Functions in the data area, behind the 13 pages of data
+XFUN = 13 * 4096
 WINDOWS = [i * 4096 + 0x340 for i in range(12)]
 
 
 class Gen:
-    def __init__(self, seed, march):
+    def __init__(self, seed, march, priv):
+        self.su, self.irq, self.mode = priv != "m", priv == "irq", "m"
         self.ext_a = "a" in march.split("_")[0][4:]
         self.r = random.Random(seed)
         self.out, self.labels = [], 0
         # Each program has its own mix, so some seeds stress one area.
-        self.weights = [self.r.choice((1, 3, 8)) for _ in range(11)]
+        self.weights = [self.r.choice((1, 3, 8)) for _ in range(15)]
         self.weights[7] = self.r.choice((0, 0, 1))  # traps
         self.weights[8] = self.r.choice((0, 0, 1))  # CSR, fence
         self.weights[10] *= self.ext_a
+        self.weights[11:] = [w * self.su for w in self.weights[11:]]
         # A small register pool gives long dependency chains.
         self.regs = self.r.sample(FREE, self.r.choice((4, 8, 22)))
         self.windows = self.r.sample(WINDOWS, self.r.choice((1, 2, 12)))
@@ -219,11 +227,235 @@ class Gen:
             self.out.append("1:")
             self.emit("addi x10, x10, 1")
 
+    # ------------------------------------------------- S and U mode, PMP, CSRs
+    def lower_mode(self):
+        """Run a block in S or U mode and come back with an ECALL."""
+        r = self.r
+        if self.mode != "m":
+            return self.alu()
+        self.emit("csrci mstatus, 8")
+        # MPP, and new values for SIE, SPIE, MPIE, TVM, TW and TSR
+        self.emit("li x5, 0x7018a2")
+        self.emit("csrc mstatus, x5")
+        self.mode = r.choice("su")
+        bits = r.choice((0, 0x2)) | r.choice((0, 0x20)) | r.choice((0, 0x80))
+        bits |= r.choice((0, 0, r.randrange(8) << 20)) | (0x800 if self.mode == "s" else 0)
+        if self.irq:
+            bits &= ~0x400000
+        if bits & 0x400000:  # with TSR the S handlers could not return
+            self.emit("csrw medeleg, x0")
+            self.emit("csrw mideleg, x0")
+        self.emit(f"li x5, {bits:#x}")
+        self.emit("csrs mstatus, x5")
+        self.jump_to_lower("mepc", "mret")
+        self.block(r.randint(2, 12))
+        if self.mode == "s" and r.random() < 0.4:
+            self.emit("csrci sstatus, 2")
+            self.emit("li x5, 0x100")
+            self.emit("csrc sstatus, x5")
+            if r.random() < 0.5 and not self.irq:
+                self.emit("csrsi sstatus, 2")
+            # With TSR the SRET traps, is skipped, and the block runs in S mode.
+            self.jump_to_lower("sepc", "sret")
+            self.block(r.randint(2, 8))
+        self.emit("ecall")
+        self.emit("csrci mstatus, 8")  # MIE may have been on in the lower mode
+        self.mode = "m"
+
+    def jump_to_lower(self, epc, instr):
+        there = self.label()
+        if epc == "sepc":
+            self.emit("csrci sstatus, 2")  # an interrupt would change it
+        self.emit(f"la x5, {there}")
+        self.emit(f"csrw {epc}, x5")
+        self.emit(instr)
+        self.out.append(f"{there}:")
+
+    def csr(self):
+        """Access a CSR; in S and U mode many of these trap."""
+        r = self.r
+        k = r.random()
+        if self.mode == "m" and k < 0.15 and not self.irq:
+            # Software-made interrupts, taken at once or in a lower mode
+            self.emit(f"li x5, {r.choice((0x2, 0x20, 0x200, 0x22, 0x222)):#x}")
+            self.emit("csrs mie, x5")
+            self.emit("csrs mip, x5")
+            if r.random() < 0.5:
+                self.emit("csrsi mstatus, 8")
+                self.alu()
+                self.emit("csrci mstatus, 8")
+        elif self.mode == "m" and k < 0.2 and not self.irq:
+            self.emit("csrsi mie, 2")
+            self.emit("csrsi mip, 2")
+            self.emit("wfi")  # MIE is off: wakes up without a trap
+            self.emit("csrci mip, 2")
+        elif self.mode == "m" and k < 0.2:
+            # The state of the external interrupt line must not get into mip.
+            self.emit("li x5, 0x20")
+            self.emit(f"csr{r.choice('sc')} mip, x5")
+        elif self.mode == "m" and k < 0.3:
+            # Load and store with the permissions of another mode
+            self.emit("li x5, 0x1800")
+            self.emit("csrc mstatus, x5")
+            self.emit(f"li x5, {0x20000 | r.choice((0, 0x800, 0x1800)):#x}")
+            self.emit("csrs mstatus, x5")
+            for _ in range(r.randint(1, 3)):
+                self.mem()
+            self.emit("li x5, 0x20000")
+            self.emit("csrc mstatus, x5")
+        elif self.mode == "m" and k < 0.4:
+            # Causes 8 and 9 stay in M mode: ECALL returns there.
+            self.emit(f"li x5, {r.getrandbits(16) & 0xb0ff:#x}")
+            self.emit("csrw medeleg, x5")
+            self.emit(f"csrr {self.dst()}, medeleg")
+            if not self.irq:
+                self.emit(f"li x5, {r.getrandbits(12):#x}")
+                self.emit("csrw mideleg, x5")
+                self.emit(f"csrr {self.dst()}, mideleg")
+        elif self.mode != "m" and k < 0.2:
+            self.emit(r.choice(("mret", ".word 0x120000f3", "sfence.vma", "sfence.vma x10, x11", f"csrr {self.dst()}, satp",
+                                "wfi" if self.mode == "u" else "nop",
+                                "sret" if self.mode == "u" else "nop")))
+        elif k < 0.55:
+            # Status fields that do not change the control flow
+            self.emit(f"li x5, {r.getrandbits(32) & 0xc6000:#x}")
+            self.emit(f"csrr{r.choice('sc')} x0, {r.choice(('sstatus', 'mstatus'))}, x5")
+            if not self.irq:
+                self.emit(f"csrr {self.dst()}, {r.choice(('sstatus', 'mstatus'))}")
+        elif k < 0.7:
+            self.emit(f"csrr {self.dst()}, {r.choice(('sie', 'misa', 'mie', 'tdata1'))}"
+                      if self.mode != "m" else f"csrr {self.dst()}, {r.choice(('sie', 'mie', 'misa'))}")
+        elif k < 0.75 and not self.irq:
+            # Into x4: Spike's count differs by its boot code.
+            self.emit(f"csrr x4, {r.choice(('instret', 'minstret'))}")
+        elif k < 0.8:
+            self.emit(f"csrw{'i' if self.mode == 'm' else ''} {r.choice(('mcounteren', 'scounteren'))}, "
+                      + (str(r.randrange(8)) if self.mode == "m" else self.src()))
+        else:
+            names = ["sscratch", "senvcfg", "scounteren"]
+            if self.mode == "m":
+                names += ["menvcfg", "mcounteren"]
+            if not self.irq:  # an interrupt changes these
+                names += ["sepc", "stval", "scause"]
+                names += ["mepc", "mtval", "mcause"] * (self.mode == "m")
+            name = r.choice(names)
+            self.emit(f"csrr{r.choice('wsc')} {self.dst()}, {name}, {self.src()}")
+            self.emit(f"csrr {self.dst()}, {name}")
+
+    def pmp(self):
+        """Change the protection of a piece of the data area. Entry 0 stays off
+        and all regions stay inside the data, so that code always runs."""
+        r = self.r
+        if self.mode != "m":
+            return self.csr()
+        for _ in range(r.randint(1, 3)):
+            i = r.randrange(8)
+            size = 1 << r.randint(6, 12)
+            where = r.choice([max(w + d, 0) for w in self.windows for d in (-64, 0, 64)]
+                             + [XFUN, XFUN + 64, XFUN + 128])
+            self.emit(f"li x5, {where & -size}")
+            self.emit("add x5, x5, x2")
+            self.emit("srli x5, x5, 2")
+            if r.random() < 0.6:
+                self.emit(f"li x6, {(size >> 3) - 1}")
+                self.emit("or x5, x5, x6")
+            self.emit(f"csrw pmpaddr{i}, x5")
+            self.emit(f"csrr {self.dst()}, pmpaddr{i}")
+        cfg = 0
+        for i in range(1, 8):
+            mode = r.choice((0, 1, 1, 2, 3, 3))
+            cfg |= (r.randrange(8) | mode << 3 | (r.random() < 0.02) << 7) << (8 * i)
+        self.emit(f"li x5, {cfg:#x}")
+        self.emit("csrw pmpcfg0, x5")
+        self.emit(f"csrr {self.dst()}, pmpcfg0")
+
+    def far_call(self):
+        """Call code in the data area, which PMP may forbid to execute."""
+        self.emit(f"li x5, {XFUN + 64 * self.r.randrange(4)}")
+        self.emit("add x5, x5, x2")
+        self.emit("jalr x1, 0(x5)")
+
+    def handlers(self):
+        """Trap handlers for M and S mode. They may only change x4."""
+        out = self.out
+        for m in "ms":
+            ret = f"{m}ret"
+            out += ["  .align 8", f"{m}_table:"]
+            for i in range(12):
+                target = f"{m}_irq" if i else f"{m}_sync"
+                # The testbench drops the line when the interrupt is taken.
+                self.emit(ret if self.irq and i in (9, 11) else f"j {target}")
+            out.append(f"{m}_irq:")
+            self.emit("li x4, 0x222")
+            if m == "s":  # S mode cannot clear every interrupt, but disable it
+                self.emit("csrc sie, x4")
+            self.emit(f"csrc {m}ip, x4")
+            self.emit(ret)
+            out.append(f"{m}_sync:")
+            self.emit(f"csrr x4, {m}cause")
+            self.emit(f"bltz x4, {m}_irq")
+            self.emit("addi x4, x4, -1")
+            self.emit(f"beqz x4, {m}_fetch")
+            if m == "m":
+                self.emit("addi x4, x4, -7")  # 8 and 9: ECALL from U and S
+                self.emit("beqz x4, m_ecall")
+                self.emit("addi x4, x4, -1")
+                self.emit("beqz x4, m_ecall")
+            self.emit(f"csrr x4, {m}tval")
+            if not self.irq:
+                self.emit(f"csrr x4, {m}status")
+            self.emit(f"csrr x4, {m}epc")
+            self.emit("addi x4, x4, 4")
+            self.emit(f"csrw {m}epc, x4")
+            self.emit(ret)
+            out.append(f"{m}_fetch:")
+            self.emit(f"csrr x4, {m}tval")
+            self.emit(f"csrw {m}epc, x1")
+            self.emit(ret)
+        out.append("m_ecall:")
+        for line in ("li x4, 0x1800", "csrs mstatus, x4", "csrr x4, mepc", "addi x4, x4, 4",
+                     "csrw mepc, x4", "mret"):
+            self.emit(line)
+
+    def setup_modes(self):
+        r = self.r
+        self.emit(f"la x5, m_table + {1 if self.irq else r.randrange(2)}")
+        self.emit("csrw mtvec, x5")
+        self.emit(f"la x5, s_table + {1 if self.irq else r.randrange(2)}")
+        self.emit("csrw stvec, x5")
+        # All regions start and end in the data. Its 64 KiB alignment keeps even
+        # a NAPOT region from an arbitrary address away from the code.
+        self.emit("srli x5, x2, 2")
+        for i in range(8):
+            self.emit(f"csrw pmpaddr{i}, x5")
+        # Entry 8 opens everything else to S and U mode.
+        self.emit("li x5, -1")
+        self.emit("csrw pmpaddr8, x5")
+        self.emit("li x5, 0x1f")
+        self.emit("csrw pmpcfg2, x5")
+        self.emit("csrw pmpcfg0, x0")
+        self.emit(f"li x5, {r.getrandbits(16) & 0xb0ff:#x}")
+        self.emit("csrw medeleg, x5")
+        if self.irq:
+            self.emit("li x5, 0x200")
+            self.emit("csrw mideleg, x5")
+            self.emit("li x5, 0xa00")
+            self.emit("csrw mie, x5")
+
     def block(self, n):
         kinds = (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump, self.alu,
-                 self.trap, self.system, self.muldiv, self.atomic)
+                 self.trap, self.system, self.muldiv, self.atomic, self.lower_mode, self.csr, self.pmp, self.far_call)
         for _ in range(n):
-            self.r.choices(kinds, self.weights)[0]()
+            # Mode changes in M mode need MIE off, or an interrupt changes MPP.
+            on = self.irq and self.mode == "m" and self.r.random() < 0.7
+            kind = self.r.choices(kinds, self.weights)[0]
+            if on and kind in (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump,
+                               self.trap, self.muldiv, self.atomic, self.far_call):
+                self.emit("csrsi mstatus, 8")
+                kind()
+                self.emit("csrci mstatus, 8")
+            else:
+                kind()
 
     def program(self):
         r = self.r
@@ -231,10 +463,12 @@ class Gen:
                      "RVTEST_CODE_BEGIN"]
         self.emit("la x2, data")
         self.emit("li x3, 2")
+        if self.su:
+            self.setup_modes()
         for x in FREE:
             self.emit(f"li x{x}, {r.choice((r.getrandbits(64), r.getrandbits(8), 0, 2**64 - 1))}")
         for _ in range(r.randint(1, 3)):
-            self.emit(f"li x8, {r.randint(2, 12)}")
+            self.emit(f"li x8, {r.randint(2, 5 if self.su else 12)}")
             outer = self.label()
             self.out.append(f"{outer}:")
             self.block(r.randint(5, 40))
@@ -250,6 +484,9 @@ class Gen:
             self.emit("beqz x8, 1f")
             self.emit(f"j {outer}")
             self.out.append("1:")
+        if self.su:
+            self.emit("la x5, trap_vector")
+            self.emit("csrw mtvec, x5")
         # Read everything back, so a wrong byte in memory shows in the trace.
         for w in self.windows:
             self.emit(f"li x5, {w - 48}")
@@ -263,17 +500,22 @@ class Gen:
                 for _ in range(r.randint(0, 6)):
                     r.choice((self.alu, self.alu, self.mem, self.muldiv))()
                 self.emit(f"jr {link}")
+        if self.su:
+            self.handlers()
         # Skip the trapping instruction. x4 and x6 are free for the handler.
         self.out += ["  .align 2", "  .globl mtvec_handler", "mtvec_handler:"]
         for line in ("csrr x4, mcause", "csrr x4, mtval", "csrr x4, mepc", "addi x4, x4, 4",
                      "csrw mepc, x4", "mret"):
             self.emit(line)
         self.out += ["RVTEST_CODE_END", "  .data", "RVTEST_DATA_BEGIN", "  TEST_DATA",
-                     "  .align 12", "data:"]
+                     "  .align 16", "data:"]
         words = ", ".join(f"{r.getrandbits(64):#x}" for _ in range(64))
-        self.out += [f"  .dword {words}"] * (13 * 8) + ["RVTEST_DATA_END"]
+        self.out += [f"  .dword {words}"] * (13 * 8)
+        for i in range(4):  # at XFUN
+            self.out += ["  .align 6", f"  addi x{10 + i}, x{10 + i}, {i + 1}", "  jr x1"]
+        self.out.append("RVTEST_DATA_END")
         return "\n".join(self.out) + "\n"
 
 
 if __name__ == "__main__":
-    sys.stdout.write(Gen(int(sys.argv[1]), sys.argv[2]).program())
+    sys.stdout.write(Gen(int(sys.argv[1]), *sys.argv[2:4]).program())

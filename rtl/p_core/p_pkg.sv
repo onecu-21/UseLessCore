@@ -89,12 +89,15 @@ package p_pkg;
     logic        load;
     logic        store;
     logic        mret;
+    logic        sret;
     logic        fence_i;
+    logic        resync;  // refetch everything after it
   } rob_ent_t;
 
   typedef struct packed {
     logic        valid;
     rob_id_t     rob;
+    logic        intr;
     logic [3:0]  cause;
     logic [63:0] tval;
   } exc_t;

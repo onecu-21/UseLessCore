@@ -52,9 +52,9 @@ module p_rename
     sq_id_t  sq;
   } ckpt_t;
 
-  map_t rat, crat, rat0, rat1;
+  map_t rat, crat, crat_n, rat0, rat1;
   preg_t free_list[FREE_DEPTH];
-  fl_ptr_t fl_head, fl_chead, fl_tail, fl_head0, fl_head1;  // chead: committed
+  fl_ptr_t fl_head, fl_chead, fl_chead_n, fl_tail, fl_head0, fl_head1;  // chead: committed
   ckpt_t ckpts[CKPTS];
   ckpt_t restore;
   ck_id_t ck_head, ck_tail;
@@ -96,6 +96,14 @@ module p_rename
     if (we[1]) ready_n[pdst[1]] = 1'b0;
   end
 
+  // The committed map including this cycle's commits
+  always_comb begin
+    crat_n = crat;
+    if (cmt_we[0]) crat_n[cmt_rd[0]] = cmt_pdst[0];
+    if (cmt_we[1]) crat_n[cmt_rd[1]] = cmt_pdst[1];
+  end
+  assign fl_chead_n = fl_chead + fl_ptr_t'(cmt_we[0]) + fl_ptr_t'(cmt_we[1]);
+
   assign restore  = ckpts[flush.ck[CkW-1:0]];
   assign flush_lq = restore.lq;
   assign flush_sq = restore.sq;
@@ -123,18 +131,16 @@ module p_rename
       ready <= ready_n;
 
       // Commit: the old mapping can never be needed again.
-      if (cmt_we[0]) crat[cmt_rd[0]] <= cmt_pdst[0];
-      if (cmt_we[1]) crat[cmt_rd[1]] <= cmt_pdst[1];
+      crat <= crat_n;
       if (cmt_we[0]) free_list[fl_tail[FlW-1:0]] <= cmt_pold[0];
       if (cmt_we[1]) free_list[fl_tail[FlW-1:0] + FlW'(cmt_we[0])] <= cmt_pold[1];
       fl_tail  <= fl_tail + fl_ptr_t'(cmt_we[0]) + fl_ptr_t'(cmt_we[1]);
-      fl_chead <= fl_chead + fl_ptr_t'(cmt_we[0]) + fl_ptr_t'(cmt_we[1]);
+      fl_chead <= fl_chead_n;
       ck_head  <= ck_head + ck_id_t'(cmt_ck[0]) + ck_id_t'(cmt_ck[1]);
 
       if (flush.valid && flush.all) begin
-        // Nothing that writes a register commits in this cycle.
-        rat     <= crat;
-        fl_head <= fl_chead;
+        rat     <= crat_n;
+        fl_head <= fl_chead_n;
         ck_tail <= ck_head + ck_id_t'(cmt_ck[0]) + ck_id_t'(cmt_ck[1]);
       end else if (flush.valid) begin
         rat     <= restore.rat;
@@ -153,6 +159,5 @@ module p_rename
 
   assert property (@(posedge clk) disable iff (!rst_n)
                    fl_ptr_t'(fl_tail - fl_head) <= fl_ptr_t'(FREE_DEPTH));
-  assert property (@(posedge clk) disable iff (!rst_n) !(flush.valid && flush.all && cmt_we != '0));
   assert property (@(posedge clk) disable iff (!rst_n) !(&(valid & ckpt)));
 endmodule

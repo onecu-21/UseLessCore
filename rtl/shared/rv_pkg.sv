@@ -1,6 +1,9 @@
 // ISA-level types and constants shared by both cores.
 package rv_pkg;
 
+  // Not every core uses every constant.
+  /* verilator lint_off UNUSEDPARAM */
+
   typedef enum logic [3:0] {
     ALU_ADD, ALU_SUB, ALU_SLL, ALU_SLT, ALU_SLTU,
     ALU_XOR, ALU_SRL, ALU_SRA, ALU_OR,  ALU_AND
@@ -33,7 +36,26 @@ package rv_pkg;
     logic        ecall;
     logic        ebreak;
     logic        mret;
+    logic        sret;
+    logic        wfi;
+    logic        sfence;   // SFENCE.VMA
   } dec_t;
+
+  typedef enum logic [1:0] {PRV_U = 2'd0, PRV_S = 2'd1, PRV_M = 2'd3} priv_e;
+
+  // One physical memory protection entry; addr counts 4-byte words.
+  localparam int unsigned PMP_ENTRIES = 16;
+  localparam logic [1:0] PMP_OFF   = 2'd0;
+  localparam logic [1:0] PMP_TOR   = 2'd1;
+  localparam logic [1:0] PMP_NAPOT = 2'd3;
+  typedef struct packed {
+    logic        l;
+    logic [1:0]  a;
+    logic        x;
+    logic        w;
+    logic        r;
+    logic [53:0] addr;
+  } pmp_t;
 
   // Synchronous exception causes (mcause)
   localparam logic [3:0] CAUSE_FETCH_MISALIGNED = 4'd0;
@@ -42,21 +64,43 @@ package rv_pkg;
   localparam logic [3:0] CAUSE_BREAKPOINT       = 4'd3;
   localparam logic [3:0] CAUSE_LOAD_ACCESS      = 4'd5;
   localparam logic [3:0] CAUSE_STORE_ACCESS     = 4'd7;
+  localparam logic [3:0] CAUSE_ECALL_U          = 4'd8;  // plus the mode: 9 S, 11 M
   localparam logic [3:0] CAUSE_ECALL_M          = 4'd11;
 
   // CSR addresses
   localparam logic [11:0] CSR_CYCLE         = 12'hC00;
+  localparam logic [11:0] CSR_TIME          = 12'hC01;
   localparam logic [11:0] CSR_INSTRET       = 12'hC02;
+  localparam logic [11:0] CSR_SSTATUS       = 12'h100;
+  localparam logic [11:0] CSR_SIE           = 12'h104;
+  localparam logic [11:0] CSR_STVEC         = 12'h105;
+  localparam logic [11:0] CSR_SCOUNTEREN    = 12'h106;
+  localparam logic [11:0] CSR_SENVCFG       = 12'h10A;
+  localparam logic [11:0] CSR_SSCRATCH      = 12'h140;
+  localparam logic [11:0] CSR_SEPC          = 12'h141;
+  localparam logic [11:0] CSR_SCAUSE        = 12'h142;
+  localparam logic [11:0] CSR_STVAL         = 12'h143;
+  localparam logic [11:0] CSR_SIP           = 12'h144;
+  localparam logic [11:0] CSR_SATP          = 12'h180;
   localparam logic [11:0] CSR_MSTATUS       = 12'h300;
   localparam logic [11:0] CSR_MISA          = 12'h301;
+  localparam logic [11:0] CSR_MEDELEG       = 12'h302;
+  localparam logic [11:0] CSR_MIDELEG       = 12'h303;
   localparam logic [11:0] CSR_MIE           = 12'h304;
   localparam logic [11:0] CSR_MTVEC         = 12'h305;
+  localparam logic [11:0] CSR_MCOUNTEREN    = 12'h306;
+  localparam logic [11:0] CSR_MENVCFG       = 12'h30A;
   localparam logic [11:0] CSR_MCOUNTINHIBIT = 12'h320;
   localparam logic [11:0] CSR_MSCRATCH      = 12'h340;
   localparam logic [11:0] CSR_MEPC          = 12'h341;
   localparam logic [11:0] CSR_MCAUSE        = 12'h342;
   localparam logic [11:0] CSR_MTVAL         = 12'h343;
   localparam logic [11:0] CSR_MIP           = 12'h344;
+  localparam logic [11:0] CSR_TSELECT       = 12'h7A0;
+  localparam logic [11:0] CSR_TDATA1        = 12'h7A1;
+  localparam logic [11:0] CSR_TDATA2        = 12'h7A2;
+  localparam logic [11:0] CSR_TDATA3        = 12'h7A3;
+  localparam logic [11:0] CSR_TINFO         = 12'h7A4;
   localparam logic [11:0] CSR_MCYCLE        = 12'hB00;
   localparam logic [11:0] CSR_MINSTRET      = 12'hB02;
   localparam logic [11:0] CSR_MVENDORID     = 12'hF11;
@@ -65,4 +109,5 @@ package rv_pkg;
   localparam logic [11:0] CSR_MHARTID       = 12'hF14;
   localparam logic [11:0] CSR_MCONFIGPTR    = 12'hF15;
 
+  /* verilator lint_on UNUSEDPARAM */
 endpackage

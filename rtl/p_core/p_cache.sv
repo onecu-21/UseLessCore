@@ -3,8 +3,9 @@
 //
 // Writes go through to memory and do not allocate, so memory is always up to
 // date and no line ever needs writing back. Only reads get a response, in
-// order. With 64 sets a way is one 4 KiB page, which leaves no aliases once
-// virtual memory is added.
+// order. An uncached read takes the path of a miss, but fetches only one word
+// and keeps nothing. With 64 sets a way is one 4 KiB page, which leaves no
+// aliases once virtual memory is added.
 module p_cache #(
     parameter int unsigned SETS     = 64,
     parameter int unsigned WAYS     = 8,
@@ -18,6 +19,7 @@ module p_cache #(
     input  logic        req_valid,
     output logic        req_ready,
     input  logic        req_we,
+    input  logic        req_unc,  // uncached read, for device registers
     input  logic        req_err,  // answer with an error, without any access
     input  logic [63:0] req_addr,  // 8-byte aligned
     input  logic [63:0] req_wdata,
@@ -40,11 +42,12 @@ module p_cache #(
   localparam int unsigned TagW = 64 - 6 - SetW;
   localparam int unsigned WbW = $clog2(WB_DEPTH);
 
-  typedef enum logic [1:0] {RUN, DRAIN, REFILL, REPLAY} state_e;
+  typedef enum logic [2:0] {RUN, DRAIN, REFILL, REPLAY, UNCACHED} state_e;
   state_e state;
 
   // Access in the compare stage. A miss stays here until its line arrives.
-  logic s1_valid, s1_we, s1_err;
+  logic s1_valid, s1_we, s1_err, s1_unc, unc_done;
+  logic [63:0] unc_data;
   logic [63:3] s1_addr;
   logic [63:0] s1_wdata;
   logic [7:0] s1_wstrb;
@@ -68,7 +71,7 @@ module p_cache #(
 
   assign s1_set    = s1_addr[6+:SetW];
   assign hit       = hit_way != '0;
-  assign s1_done   = s1_err || s1_we || hit;
+  assign s1_done   = s1_err || s1_we || (s1_unc ? unc_done : hit);
   assign wb_count  = wb_tail - wb_head;
   assign wb_push   = state == RUN && s1_valid && s1_we;
 
@@ -107,6 +110,7 @@ module p_cache #(
   always_comb begin
     rsp_rdata = '0;
     for (int w = 0; w < WAYS; w++) if (hit_way[w]) rsp_rdata |= data_q[w];
+    if (s1_unc) rsp_rdata = unc_data;
   end
   assign rsp_valid = state == RUN && s1_valid && !s1_we && s1_done;
   assign rsp_err   = s1_err;
@@ -118,22 +122,25 @@ module p_cache #(
   end
 
   // -------------------------------------------------------------- memory port
-  assign m_req_valid = wb_count != '0 || (state == REFILL && !sent[3]);
+  assign m_req_valid = wb_count != '0 || (state == REFILL && !sent[3])
+                    || (state == UNCACHED && sent == '0);
   assign m_req_we    = wb_count != '0;
   assign wb_pop      = wb_count != '0 && m_req_ready;
   always_comb begin
     m_req_wdata = wb[wb_head[WbW-1:0]][8+:64];
     m_req_wstrb = wb[wb_head[WbW-1:0]][7:0];
-    m_req_addr  = {s1_addr[63:6], sent[2:0], 3'b000};
+    m_req_addr  = {s1_addr[63:6], state == UNCACHED ? s1_addr[5:3] : sent[2:0], 3'b000};
     if (m_req_we) m_req_addr = {wb[wb_head[WbW-1:0]][72+:61], 3'b000};
   end
   assign wr_idle = wb_count == '0 && !wb_push;
 
   always_ff @(posedge clk) begin
+    if (state == UNCACHED && m_rsp_valid) unc_data <= m_rsp_rdata;
     if (wb_push) wb[wb_tail[WbW-1:0]] <= {s1_addr, s1_wdata, s1_wstrb};
     if (accept) begin
       s1_we    <= req_we;
       s1_err   <= req_err;
+      s1_unc   <= req_unc && !req_we;
       s1_addr  <= req_addr[63:3];
       s1_wdata <= req_wdata;
       s1_wstrb <= req_wstrb;
@@ -149,6 +156,7 @@ module p_cache #(
       sent     <= '0;
       got      <= '0;
       stale    <= 1'b0;
+      unc_done <= 1'b0;
       wb_head  <= '0;
       wb_tail  <= '0;
       wr_out   <= '0;
@@ -156,7 +164,8 @@ module p_cache #(
     end else begin
       if (wb_push) wb_tail <= wb_tail + 1'b1;
       if (wb_pop) wb_head <= wb_head + 1'b1;
-      wr_out <= wr_out + 8'(wb_pop) - 8'(m_rsp_valid && state != REFILL);
+      wr_out <= wr_out + 8'(wb_pop) - 8'(m_rsp_valid && state != REFILL && state != UNCACHED);
+      if (accept) unc_done <= 1'b0;
 
       case (state)
         RUN:
@@ -164,7 +173,10 @@ module p_cache #(
         else if (s1_done) s1_valid <= 1'b0;
         else if (s1_valid) state <= DRAIN;
         DRAIN:  // earlier writes must be in memory before the line is read
-        if (wb_count == '0 && wr_out == '0) begin
+        if (wb_count == '0 && wr_out == '0 && s1_unc) begin
+          state <= UNCACHED;
+          sent  <= '0;
+        end else if (wb_count == '0 && wr_out == '0) begin
           state              <= REFILL;
           victim             <= victim_n;
           line_valid[s1_set] <= line_valid[s1_set] & ~victim_n;
@@ -179,6 +191,13 @@ module p_cache #(
           if (last_beat) begin
             state <= REPLAY;
             if (!stale) line_valid[s1_set] <= line_valid[s1_set] | victim;
+          end
+        end
+        UNCACHED: begin
+          if (m_req_ready && sent == '0) sent <= 4'd1;
+          if (m_rsp_valid) begin
+            state    <= RUN;
+            unc_done <= 1'b1;
           end
         end
         default: state <= RUN;  // REPLAY: read the RAMs again

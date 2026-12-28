@@ -1,5 +1,5 @@
 {
-  "phase": "P3 완료: P-core가 RV64IMA의 물리 주소 테스트 87개를, E-core가 RV64IM의 68개를 모두 통과. 이 스위트들의 나머지는 가상 메모리가 필요해 아직 실행하지 않음",
+  "phase": "P4 완료: P-core가 M/S/U 모드, 트랩, 인터럽트, PMP까지 109개를, E-core가 RV64IM의 68개를 통과. 가상 메모리가 필요한 나머지는 아직 실행하지 않음",
   "suites": [
     {"name": "rv64ui", "total": 110, "e_core": 55, "p_core": 55},
     {"name": "rv64um", "total": 26, "e_core": 13, "p_core": 13},
@@ -7,8 +7,8 @@
     {"name": "rv64uf", "total": 22, "e_core": null, "p_core": null},
     {"name": "rv64ud", "total": 24, "e_core": null, "p_core": null},
     {"name": "rv64uc", "total": 2, "e_core": null, "p_core": null},
-    {"name": "rv64mi", "total": 17, "e_core": null, "p_core": null},
-    {"name": "rv64si", "total": 7, "e_core": null, "p_core": null}
+    {"name": "rv64mi", "total": 17, "e_core": null, "p_core": 17},
+    {"name": "rv64si", "total": 7, "e_core": null, "p_core": 5}
   ],
   "milestones": [
     {"id": "계획", "core": "공통", "what": "docs/spec_plan.md 작성과 검토", "state": "done"},
@@ -18,7 +18,7 @@
     {"id": "E2", "core": "E-core", "what": "M", "state": "done"},
     {"id": "P2", "core": "P-core", "what": "M", "state": "done"},
     {"id": "P3", "core": "P-core", "what": "A", "state": "done"},
-    {"id": "P4", "core": "P-core", "what": "M/S/U, 트랩, 인터럽트, PMP", "state": "todo"},
+    {"id": "P4", "core": "P-core", "what": "M/S/U, 트랩, 인터럽트, PMP", "state": "done"},
     {"id": "P5", "core": "P-core", "what": "Sv39", "state": "todo"},
     {"id": "P6", "core": "P-core", "what": "C", "state": "todo"},
     {"id": "P7", "core": "P-core", "what": "F, D", "state": "todo"},

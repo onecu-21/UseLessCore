@@ -30,14 +30,19 @@ MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1
 
 # Tests each core must pass now, and the ISA it is compared with. Both only
 # ever grow.
-spike_args = --isa=$(1)_zicclsm --priv=m --pmpregions=0
+M_ONLY     := --priv=m --pmpregions=0
+M_S_U      := --priv=msu --pmpregions=16 --pmpgranularity=64 --triggers=0
 E_REQUIRED := $(ROOT)/tb/e_core/required.list
 E_ISA      := rv64im_zicsr_zifencei
+E_SPIKE    := --isa=$(E_ISA)_zicclsm $(M_ONLY)
 E_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_csr.sv rv_mem_arb.sv) \
               $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_core.sv)
 P_REQUIRED := $(ROOT)/tb/p_core/required.list
+# These check themselves: their timing cannot match Spike's.
+P_SELF     := $(ROOT)/tb/p_core/self_check.list
 P_ISA      := rv64ima_zicsr_zifencei
-P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_csr.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv) \
+P_SPIKE    := --isa=$(P_ISA)_zicntr_zicclsm $(M_S_U)
+P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv rv_pmp.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_fetch.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_core.sv)
 
@@ -49,7 +54,7 @@ RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest e_core p_core rand rand_e_core rand_p_core synth_e_core synth_p_core clean
+.PHONY: check tests spike selftest e_core p_core rand rand_e_core rand_p_core rand_irq_p_core synth_e_core synth_p_core clean
 check: spike selftest e_core p_core rand synth_e_core synth_p_core
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
@@ -84,27 +89,32 @@ $(BUILD)/e_core_%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(ROOT)/tb/rv_me
 e_core: $(BUILD)/e_core_fast/Vtb_top $(BUILD)/e_core_slow/Vtb_top tests
 	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name e_core_$$l --list $(E_REQUIRED) \
 	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/e_core_$$l.json \
-	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_$$l/Vtb_top $(SPIKE) '$(call spike_args,$(E_ISA))' {elf} || exit 1; done
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_$$l/Vtb_top $(SPIKE) '$(E_SPIKE)' {elf} || exit 1; done
 
-$(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/tb/p_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
+$(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/rtl/shared/rv_clint.sv $(ROOT)/tb/p_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
 	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
 
 p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top tests
 	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name p_core_$$l --list $(P_REQUIRED) \
 	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/p_core_$$l.json \
-	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/p_core_$$l/Vtb_top $(SPIKE) '$(call spike_args,$(P_ISA))' {elf} || exit 1; done
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/p_core_$$l/Vtb_top $(SPIKE) '$(P_SPIKE)' {elf} || exit 1; \
+	  python3 $(ROOT)/tools/run_tests.py --name p_core_$${l}_self --list $(P_SELF) \
+	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/p_core_$${l}_self.json \
+	  -- $(BUILD)/p_core_$$l/Vtb_top {elf} || exit 1; done
 
 # Each core gets programs that use all the extensions it has.
 define RAND_RUN
 python3 $(ROOT)/tools/rand_run.py --seeds $(RAND_SEEDS) --out $(BUILD)/rand/$@ --jobs $(JOBS) \
-	  --march $(1) --spike $(SPIKE) --spike-args '$(call spike_args,$(1))' --gcc-args '$(RAND_GCC)' $^
+	  --march $(1) --priv $(3) --spike $(SPIKE) --spike-args '$(2)' --gcc-args '$(RAND_GCC)' $^
 endef
 
-rand: rand_e_core rand_p_core
+rand: rand_e_core rand_p_core rand_irq_p_core
 rand_e_core: $(BUILD)/e_core_fast/Vtb_top $(BUILD)/e_core_slow/Vtb_top
-	$(call RAND_RUN,$(E_ISA))
+	$(call RAND_RUN,$(E_ISA),$(E_SPIKE),m)
 rand_p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top
-	$(call RAND_RUN,$(P_ISA))
+	$(call RAND_RUN,$(P_ISA),$(P_SPIKE),su)
+rand_irq_p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top
+	$(call RAND_RUN,$(P_ISA),$(P_SPIKE),irq)
 
 $(BUILD)/synth/e_core.v: $(E_RTL)
 	@mkdir -p $(@D)

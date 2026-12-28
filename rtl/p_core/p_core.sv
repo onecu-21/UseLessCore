@@ -6,11 +6,15 @@
 //   issue     p_iq: two integer ports, one memory port
 //   read      physical registers, with bypass from the integer ports
 //   execute   ALUs, branches and CSRs (port 0), multiply and divide (port 1),
-//             address generation (memory port)
+//             address generation (memory port), then address checks
 //   commit    in order, up to two per cycle; stores reach the cache after it
 //
-// CSR instructions, MRET and FENCE.I run alone: they wait for an empty ROB
-// and hold back everything younger until they commit.
+// CSR instructions, trap returns, WFI and fences run alone: they wait for an
+// empty ROB and hold back everything younger until they commit. So the mode
+// and the CSRs never change while other instructions are in flight.
+//
+// An interrupt replaces the instruction it finds at dispatch, and is taken
+// like an exception when that instruction would commit.
 module p_core
   import rv_pkg::*;
   import p_pkg::*;
@@ -18,10 +22,18 @@ module p_core
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
     parameter logic [63:0] HART_ID  = 64'd0,
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,  // anything else faults
-    parameter logic [63:0] RAM_SIZE = 64'h20_0000
+    parameter logic [63:0] RAM_SIZE = 64'h20_0000,
+    parameter logic [63:0] IO_BASE  = 64'h0200_0000,  // device registers
+    parameter logic [63:0] IO_SIZE  = 64'h1_0000
 ) (
     input  logic        clk,
     input  logic        rst_n,
+
+    input  logic        irq_m_soft,
+    input  logic        irq_m_timer,
+    input  logic        irq_m_ext,
+    input  logic        irq_s_ext,
+    input  logic [63:0] mtime,
 
     output logic        i_req_valid,
     input  logic        i_req_ready,
@@ -42,6 +54,11 @@ module p_core
 
   flush_t flush;
   logic [63:0] flush_pc;
+
+  priv_e prv, data_prv;
+  logic tvm, tw, tsr, irq_valid, wfi_wake;
+  logic [3:0] irq_cause;
+  pmp_t [PMP_ENTRIES-1:0] pmp;
   rob_id_t rob_head, rob_tail, rob_count;
 
   // -------------------------------------------------------- fetch and decode
@@ -54,7 +71,7 @@ module p_core
   logic [63:0] ic_req_addr, ic_rsp_rdata;
   logic [1:0] f_push, ib_valid, ib_pop, uq_push, uq_valid, uq_pop;
   finstr_t [1:0] f_data, ib_data;
-  uop_t [1:0] d_data, u;
+  uop_t [1:0] d_data, uq_data, u;
   logic [$clog2(IBUF_DEPTH):0] ib_count;
   logic [$clog2(UOPQ_DEPTH):0] uq_count;
   logic uq_room, ic_inval;
@@ -86,12 +103,19 @@ module p_core
       .push_n(f_push), .push_data(f_data), .ibuf_count(ib_count)
   );
 
+  logic f_pmp_ok, f_pmp_lo_ok;
+  rv_pmp u_fetch_pmp (
+      .pmp, .lo(ic_req_addr[55:6]), .hi(ic_req_addr[55:6]), .split(1'b0),
+      .r(1'b0), .w(1'b0), .x(1'b1), .m_mode(prv == PRV_M), .lo_ok(f_pmp_lo_ok), .ok(f_pmp_ok)
+  );
+
   logic ic_wr_idle, ic_m_we;
   logic [63:0] ic_m_wdata;
   logic [7:0] ic_m_wstrb;
   p_cache u_icache (
       .clk, .rst_n, .inval(ic_inval), .wr_idle(ic_wr_idle),
-      .req_valid(ic_req_valid), .req_ready(ic_req_ready), .req_we(1'b0), .req_err(ic_req_err),
+      .req_valid(ic_req_valid), .req_ready(ic_req_ready), .req_we(1'b0), .req_unc(1'b0),
+      .req_err(ic_req_err || !f_pmp_ok),
       .req_addr(ic_req_addr), .req_wdata('0), .req_wstrb('0),
       .rsp_valid(ic_rsp_valid), .rsp_rdata(ic_rsp_rdata), .rsp_err(ic_rsp_err),
       .m_req_valid(i_req_valid), .m_req_ready(i_req_ready), .m_req_we(ic_m_we),
@@ -120,11 +144,12 @@ module p_core
       .W($bits(uop_t)), .DEPTH(UOPQ_DEPTH)
   ) u_uopq (
       .clk, .rst_n, .flush(flush.valid), .push_n(uq_push), .push_data(d_data),
-      .pop_n(uq_pop), .valid(uq_valid), .data(u), .count(uq_count)
+      .pop_n(uq_pop), .valid(uq_valid), .data(uq_data), .count(uq_count)
   );
 
   // ---------------------------------------------------------------- dispatch
   logic [1:0] is_exc, is_sys, is_int, is_mem, has_ck, go, rd_we;
+  logic irq_go, sys_bad, wfi_wait, resync;
   logic go0, res_ok, sys_ok, sys_busy, rn_ok, iqi_room, iqm_room, ls_room, sq_empty, dc_wr_idle;
   logic [1:0] is_load, is_store;
   preg_t [1:0] ps1, ps2, pdst, pold;
@@ -138,10 +163,32 @@ module p_core
   logic [2:0] wake_valid;
   preg_t [2:0] wake_preg;
 
+  // A WFI that already sleeps completes first, so that the interrupt returns
+  // to the instruction after it.
+  assign irq_go = irq_valid && !wfi_wait;
+  always_comb begin
+    u = uq_data;
+    if (irq_go) begin
+      u[0].dec       = '0;
+      u[0].fetch_err = 1'b0;
+    end
+  end
+
+  // Instructions that the current mode may not execute. CSRs check themselves.
+  assign sys_bad = (u[0].dec.mret && prv != PRV_M)
+                || (u[0].dec.sret && (prv == PRV_U || (prv == PRV_S && tsr)))
+                || (u[0].dec.wfi && (prv == PRV_U || (prv == PRV_S && tw)))
+                || (u[0].dec.sfence && (prv == PRV_U || (prv == PRV_S && tvm)));
+  // Everything fetched so far may be stale after these.
+  assign resync  = u[0].dec.fence_i || u[0].dec.sfence
+                || (u[0].dec.csr && (u[0].instr[31:20] == CSR_SATP || u[0].instr[31:27] == 5'h07));
+
   always_comb begin
     for (int i = 0; i < 2; i++) begin
-      is_exc[i]   = u[i].fetch_err || u[i].dec.illegal || u[i].dec.ecall || u[i].dec.ebreak;
-      is_sys[i]   = u[i].dec.csr || u[i].dec.mret || u[i].dec.fence_i;
+      is_exc[i]   = u[i].fetch_err || u[i].dec.illegal || u[i].dec.ecall || u[i].dec.ebreak
+                 || (i == 0 && (irq_go || sys_bad));
+      is_sys[i]   = u[i].dec.csr || u[i].dec.mret || u[i].dec.sret || u[i].dec.wfi
+                 || u[i].dec.sfence || u[i].dec.fence_i;
       is_load[i]  = u[i].dec.load;
       is_store[i] = u[i].dec.store;
       is_mem[i]   = is_load[i] || is_store[i];
@@ -154,9 +201,13 @@ module p_core
 
   assign rob_count = rob_tail - rob_head;
   assign res_ok = rob_count <= rob_id_t'(ROB_DEPTH - 2) && rn_ok && iqi_room && iqm_room && ls_room;
-  assign sys_ok = rob_count == '0 && (!u[0].dec.fence_i || (sq_empty && dc_wr_idle));
+  // Trap returns wait for the stores too: one of them may clear the interrupt.
+  assign sys_ok = rob_count == '0
+               && ((sq_empty && dc_wr_idle)
+                   || !(u[0].dec.fence_i || u[0].dec.sfence || u[0].dec.mret || u[0].dec.sret))
+               && (!u[0].dec.wfi || wfi_wake || sys_bad);
   assign go0    = uq_valid[0] && res_ok && !flush.valid && !sys_busy && (!is_sys[0] || sys_ok);
-  assign go     = {go0 && uq_valid[1] && is_sys == '0 && has_ck != 2'b11, go0};
+  assign go     = {go0 && uq_valid[1] && is_sys == '0 && has_ck != 2'b11 && !irq_go, go0};
   assign uq_pop = 2'(go[0]) + 2'(go[1]);
 
   assign rob_id  = {rob_id_t'(rob_tail + 1'b1), rob_tail};
@@ -385,52 +436,76 @@ module p_core
   end
 
   // ------------------------------------------------------------------ memory
-  logic [63:0] m_addr, m_last, m_tval;
+  // The address is computed in the execute stage and checked one cycle later.
+  logic m_valid, m_live;
+  mem_op_t m_op;
+  iq_tag_t m_tag;
+  logic [63:0] m_addr, m_data, m_last, m_tval;
   logic [2:0] m_len;  // access size - 1
-  logic m_bad_first, m_bad, m_misaligned, m_fault;
+  logic m_io, m_split, m_lo_ok, m_hi_ok, m_pmp_lo_ok, m_pmp_ok, m_misaligned, m_fault;
   logic wb_valid, wb_we;
   preg_t wb_pdst;
   rob_id_t wb_rob;
   logic [63:0] wb_data;
   logic [1:0] cmt_loads, cmt_stores;
-  logic dc_req_valid, dc_req_ready, dc_req_we, dc_rsp_valid, dc_rsp_err;
+  logic dc_req_valid, dc_req_ready, dc_req_we, dc_req_unc, dc_rsp_valid, dc_rsp_err;
   logic [63:0] dc_req_addr, dc_req_wdata, dc_rsp_rdata;
   logic [7:0] dc_req_wstrb;
 
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) m_valid <= 1'b0;
+    else m_valid <= x_live[2];
+  end
+  always_ff @(posedge clk) begin
+    m_op   <= x_mem;
+    m_tag  <= x_tag[2];
+    m_addr <= x_a[2] + {{52{x_mem.imm[11]}}, x_mem.imm};
+    m_data <= x_b[2];
+  end
+  assign m_live = m_valid && !killed(flush, m_tag.rob, rob_head);
+
   always_comb begin
-    case (x_mem.funct3[1:0])
+    case (m_op.funct3[1:0])
       2'd0: m_len = 3'd0;
       2'd1: m_len = 3'd1;
       2'd2: m_len = 3'd3;
       default: m_len = 3'd7;
     endcase
   end
-  assign m_addr      = x_a[2] + {{52{x_mem.imm[11]}}, x_mem.imm};
-  assign m_last      = m_addr + 64'(m_len);
-  assign m_bad_first = m_addr - RAM_BASE >= RAM_SIZE;
-  assign m_bad       = m_bad_first || m_last - RAM_BASE >= RAM_SIZE;
-  // Atomics must be aligned; everything else may cross any boundary.
-  assign m_misaligned = x_mem.atomic && (m_addr[2:0] & m_len) != '0;
-  assign m_fault      = m_bad || m_misaligned;
-  assign m_tval       = m_bad_first || !m_bad ? m_addr : {m_last[63:3], 3'b000};
+  assign m_last  = m_addr + 64'(m_len);
+  assign m_split = m_addr[12] != m_last[12];  // crosses a page
+  assign m_io    = m_addr - IO_BASE < IO_SIZE;
+
+  rv_pmp u_data_pmp (
+      .pmp, .lo(m_addr[55:6]), .hi(m_last[55:6]), .split(m_split),
+      .r(!m_op.store), .w(m_op.store), .x(1'b0), .m_mode(data_prv == PRV_M),
+      .lo_ok(m_pmp_lo_ok), .ok(m_pmp_ok)
+  );
+  assign m_lo_ok = m_pmp_lo_ok && (m_addr - RAM_BASE < RAM_SIZE || m_io);
+  assign m_hi_ok = m_pmp_ok && (m_last - RAM_BASE < RAM_SIZE || m_last - IO_BASE < IO_SIZE);
+  // Atomics must be aligned and in RAM, device accesses aligned. Other
+  // accesses may cross any boundary.
+  assign m_misaligned = (m_op.atomic || m_io) && (m_addr[2:0] & m_len) != '0;
+  assign m_fault = !m_lo_ok || !m_hi_ok || m_misaligned || (m_op.atomic && m_io);
+  assign m_tval  = m_split && m_lo_ok && !m_misaligned ? {m_last[63:3], 3'b000} : m_addr;
 
   p_lsu u_lsu (
       .clk, .rst_n, .flush, .flush_lq, .flush_sq, .rob_head,
       .room(ls_room), .lq_tail, .sq_tail, .disp_load(go & is_load), .disp_store(go & is_store),
-      .agu_valid(x_live[2]), .agu_op(x_mem), .agu_fault(m_fault), .agu_addr(m_addr),
-      .agu_data(x_b[2]), .agu_rob(x_tag[2].rob), .agu_pdst(x_tag[2].pdst),
-      .agu_rd_we(x_tag[2].rd_we),
+      .agu_valid(m_live), .agu_op(m_op), .agu_fault(m_fault), .agu_io(m_io), .agu_addr(m_addr),
+      .agu_data(m_data), .agu_rob(m_tag.rob), .agu_pdst(m_tag.pdst), .agu_rd_we(m_tag.rd_we),
       .cmt_loads, .cmt_stores, .sq_empty,
       .wb_next_we(ld_next_we), .wb_next_pdst(ld_next_pdst),
       .wb_valid, .wb_we, .wb_pdst, .wb_rob, .wb_data,
-      .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we),
+      .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_unc(dc_req_unc),
       .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
       .rsp_valid(dc_rsp_valid), .rsp_rdata(dc_rsp_rdata)
   );
 
   p_cache u_dcache (
       .clk, .rst_n, .inval(1'b0), .wr_idle(dc_wr_idle),
-      .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_err(1'b0),
+      .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_unc(dc_req_unc),
+      .req_err(1'b0),
       .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
       .rsp_valid(dc_rsp_valid), .rsp_rdata(dc_rsp_rdata), .rsp_err(dc_rsp_err),
       .m_req_valid(d_req_valid), .m_req_ready(d_req_ready), .m_req_we(d_req_we),
@@ -448,13 +523,14 @@ module p_core
   exc_t exc, exc_n;
   exc_t [1:0] cand;
   always_comb begin
+    cand          = '0;
     cand[0].valid = x_live[0] && (b_exc || (b.dec.csr && csr_illegal));
     cand[0].rob   = x_tag[0].rob;
     cand[0].cause = b_exc ? CAUSE_FETCH_MISALIGNED : CAUSE_ILLEGAL;
     cand[0].tval  = b_exc ? b_target : {32'b0, b.instr};
-    cand[1].valid = x_live[2] && m_fault;
-    cand[1].rob   = x_tag[2].rob;
-    cand[1].cause = x_mem.store ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
+    cand[1].valid = m_live && m_fault;
+    cand[1].rob   = m_tag.rob;
+    cand[1].cause = m_op.store ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
     cand[1].tval  = m_tval;
 
     exc_n = exc;
@@ -467,17 +543,19 @@ module p_core
       if (go[i] && is_exc[i] && !exc_n.valid) begin
         exc_n.valid = 1'b1;
         exc_n.rob   = rob_id[i];
+        exc_n.intr  = i == 0 && irq_go;
         exc_n.tval  = '0;
-        if (u[i].fetch_err) begin
+        if (i == 0 && irq_go) exc_n.cause = irq_cause;
+        else if (u[i].fetch_err) begin
           exc_n.cause = CAUSE_FETCH_ACCESS;
           exc_n.tval  = u[i].pc;
-        end else if (u[i].dec.illegal) begin
+        end else if (u[i].dec.illegal || (i == 0 && sys_bad)) begin
           exc_n.cause = CAUSE_ILLEGAL;
           exc_n.tval  = {32'b0, u[i].instr};
         end else if (u[i].dec.ebreak) begin
           exc_n.cause = CAUSE_BREAKPOINT;
           exc_n.tval  = u[i].pc;
-        end else exc_n.cause = CAUSE_ECALL_M;
+        end else exc_n.cause = CAUSE_ECALL_U | {2'b00, prv};
       end
     end
   end
@@ -488,7 +566,7 @@ module p_core
   rob_ent_t [1:0] rob_new;
   rob_id_t head1;
   logic trap, commit_flush, instret_written;
-  logic [63:0] trap_vector, epc;
+  logic [63:0] trap_vector, mepc, sepc;
 
   always_comb begin
     for (int i = 0; i < 2; i++) begin
@@ -501,7 +579,9 @@ module p_core
       rob_new[i].load    = is_load[i];
       rob_new[i].store   = is_store[i];
       rob_new[i].mret    = u[i].dec.mret;
+      rob_new[i].sret    = u[i].dec.sret;
       rob_new[i].fence_i = u[i].dec.fence_i;
+      rob_new[i].resync  = i == 0 && resync;
     end
   end
 
@@ -530,7 +610,7 @@ module p_core
   end
 
   assign ic_inval     = c_valid[0] && c_ent[0].fence_i;
-  assign commit_flush = trap || (c_valid[0] && (c_ent[0].mret || c_ent[0].fence_i));
+  assign commit_flush = trap || (c_valid[0] && (c_ent[0].mret || c_ent[0].sret || c_ent[0].resync));
 
   always_comb begin
     flush.valid = commit_flush || br.valid;
@@ -539,7 +619,8 @@ module p_core
     flush.ck    = br.ck;
     if (trap) flush_pc = trap_vector;
     else if (!commit_flush) flush_pc = br.target;
-    else if (c_ent[0].mret) flush_pc = epc;
+    else if (c_ent[0].mret) flush_pc = mepc;
+    else if (c_ent[0].sret) flush_pc = sepc;
     else flush_pc = c_ent[0].pc + 64'd4;
   end
 
@@ -554,6 +635,7 @@ module p_core
       done            <= '0;
       exc             <= '0;
       sys_busy        <= 1'b0;
+      wfi_wait        <= 1'b0;
       instret_written <= 1'b0;
     end else begin
       exc      <= exc_n;
@@ -563,10 +645,13 @@ module p_core
       else rob_tail <= rob_tail + rob_id_t'(go[0]) + rob_id_t'(go[1]);
 
       for (int p = 0; p < 2; p++) if (e_live[p]) done[e_tag[p].rob[RobW-1:0]] <= 1'b1;
-      if (x_live[2] && (!x_mem.load || m_fault)) done[x_tag[2].rob[RobW-1:0]] <= 1'b1;
+      if (m_live && (!m_op.load || m_fault)) done[m_tag.rob[RobW-1:0]] <= 1'b1;
       if (wb_valid) done[wb_rob[RobW-1:0]] <= 1'b1;
       for (int i = 0; i < 2; i++)
         if (go[i]) done[rob_id[i][RobW-1:0]] <= is_exc[i] || !(is_int[i] || is_mem[i]);
+
+      wfi_wait <= uq_valid[0] && uq_data[0].dec.wfi && rob_count == '0 && !sys_bad
+               && !wfi_wake && !sys_busy && !flush.valid;
 
       if (go[0] && is_sys[0]) sys_busy <= 1'b1;
       else if (c_valid[0] || trap) sys_busy <= 1'b0;
@@ -577,21 +662,24 @@ module p_core
     end
   end
 
-  rv_csr #(
-      .HART_ID(HART_ID), .MISA_EXT(26'h000_1101)  // I, M, A
-  ) u_csr (
+  rv_priv #(
+      .HART_ID(HART_ID)
+  ) u_priv (
       .clk, .rst_n,
       .csr_valid(csr_go), .csr_addr(b.instr[31:20]), .csr_op(b.instr[13:12]),
       .csr_no_write, .csr_wdata, .csr_rdata, .csr_illegal,
-      .trap_valid(trap), .trap_cause(exc.cause), .trap_pc(c_ent[0].pc), .trap_tval(exc.tval),
-      .mret(c_valid[0] && c_ent[0].mret),
+      .trap_valid(trap), .trap_intr(exc.intr), .trap_cause(exc.cause), .trap_pc(c_ent[0].pc), .trap_tval(exc.tval),
+      .mret(c_valid[0] && c_ent[0].mret), .sret(c_valid[0] && c_ent[0].sret),
       .retire(instret_written ? 2'd0 : 2'(c_valid[0]) + 2'(c_valid[1])),
-      .trap_vector, .epc
+      .trap_vector, .mepc, .sepc,
+      .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
+      .irq_valid, .irq_cause, .wfi_wake, .prv, .data_prv, .tvm, .tw, .tsr, .pmp
   );
 
   logic unused;
   assign unused = &{1'b0, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, im_valid, im_tag, im_op,
-                    dc_rsp_err, x_int, x_tag, x_live[1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob};
+                    dc_rsp_err, x_int, x_tag, x_live[1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob,
+                    f_pmp_lo_ok, m_tag};
 
   // A booked port 1 slot is never used by another instruction.
   assert property (@(posedge clk) disable iff (!rst_n) md_valid |-> !x_valid[1] || x_tag[1].late);

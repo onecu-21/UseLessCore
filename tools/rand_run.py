@@ -4,7 +4,7 @@
 A failing program stays in the output directory; its seed reproduces it.
 
 usage: rand_run.py --seeds FIRST:COUNT --out DIR --spike SPIKE --spike-args ARGS
-                   --march MARCH --gcc-args ARGS SIM ...
+                   --march MARCH [--priv su|irq] --gcc-args ARGS SIM ...
 """
 import argparse
 import re
@@ -24,6 +24,8 @@ def main():
     ap.add_argument("--spike", required=True)
     ap.add_argument("--spike-args", required=True)
     ap.add_argument("--march", required=True, help="extensions the programs may use")
+    ap.add_argument("--priv", default="m", choices=("m", "su", "irq"),
+                    help="su: use S and U mode; irq: and raise external interrupts")
     ap.add_argument("--gcc-args", required=True)
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("sims", nargs="+")
@@ -31,9 +33,13 @@ def main():
     first, count = map(int, a.seeds.split(":"))
     a.out.mkdir(parents=True, exist_ok=True)
 
+    failed = []
+
     def one(seed):
+        if len(failed) >= 10:
+            return 0, [f"seed {seed}: not run after 10 failures"]
         src, elf = a.out / f"rand-{seed}.S", a.out / f"rand-{seed}"
-        gen = subprocess.run([sys.executable, TOOLS / "rand_gen.py", str(seed), a.march],
+        gen = subprocess.run([sys.executable, TOOLS / "rand_gen.py", str(seed), a.march, a.priv],
                              capture_output=True, text=True, check=True)
         src.write_text(gen.stdout)
         gcc = subprocess.run(["riscv64-unknown-elf-gcc", "-march=" + a.march, *shlex.split(a.gcc_args), src, "-o", elf],
@@ -42,13 +48,16 @@ def main():
             return 0, [f"seed {seed}: does not assemble: {gcc.stderr[:300]}"]
         errors, n = [], 0
         for sim in a.sims:
-            r = subprocess.run([sys.executable, TOOLS / "cosim.py", sim, a.spike, a.spike_args, elf],
+            r = subprocess.run([sys.executable, TOOLS / "cosim.py", sim, a.spike, a.spike_args, elf,
+                                *([f"+irq={seed}"] if a.priv == "irq" else [])],
                                capture_output=True, text=True)
             if r.returncode:
                 errors.append(f"seed {seed} on {Path(sim).parent.name}: {r.stderr.strip()[-300:]}")
             else:
                 n += int(re.match(r"\d+", r.stdout)[0])
-        if not errors:
+        if errors:
+            failed.append(seed)
+        else:
             src.unlink()
             elf.unlink()
         return n, errors
