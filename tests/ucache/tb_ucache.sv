@@ -1,11 +1,16 @@
 // Random test of the outer cache: one level alone, or two stacked. The order of
 // acceptance defines what every read must return. Small caches and few lines
 // make conflicts, evictions and merged misses frequent.
+//
+// Each run resets the caches many times, in the middle of the traffic, and
+// changes the memory meanwhile. The tag RAMs then hold lines that look right but
+// are not, and requests come as early as the cache takes them.
 module tb_ucache;
   parameter int unsigned LEVELS = 1;
   parameter int unsigned MEM_LAT = 20;
   parameter int unsigned MEM_STALL = 0;
   localparam int unsigned WORDS = 4096;  // 32 KiB of memory
+  localparam int unsigned RESETS = 50;
   localparam logic [63:0] BASE = 64'h8000_0000;
 
   logic clk = 0, rst_n = 0;
@@ -39,8 +44,13 @@ module tb_ucache;
         .m_req_addr(a_addr[l+1]), .m_req_wdata(a_wdata[l+1]), .m_req_wstrb(a_wstrb[l+1]),
         .m_rsp_valid(b_valid[l+1]), .m_rsp_rdata(b_rdata[l+1])
     );
-    // RAMs start with anything in them.
-    initial for (int i = 0; i < (l == 0 ? 8 : 16); i++) u_cache.u_tag.mem[i] = {8{$urandom}};
+    // RAMs start with anything in them. Tags of lines that exist do the most harm.
+    localparam int unsigned Sets = l == 0 ? 8 : 16;
+    localparam int unsigned TagW = 40 - 6 - $clog2(Sets);
+    initial
+      for (int i = 0; i < Sets; i++)
+        for (int w = 0; w < (l == 0 ? 2 : 4); w++)
+          u_cache.u_tag.mem[i][w*(TagW+2)+:TagW+2] = {2'($urandom), TagW'(BASE[39:6] >> $clog2(Sets)) + TagW'(rnd(WORDS / 8 / Sets))};
   end
   logic err;
   rv_mem #(
@@ -87,15 +97,21 @@ module tb_ucache;
     if (!$value$plusargs("seed=%d", seed)) seed = 1;
     if (!$value$plusargs("n=%d", total)) total = 1000000;
     r = $urandom(seed);
-    for (int i = 0; i < WORDS; i++) begin
-      model[i]     = {$urandom, $urandom};
-      u_mem.mem[i] = model[i];
-    end
     word = 0;
-    req_valid = 0;
-    phase();
-    repeat (4) @(negedge clk);
-    rst_n = 1;
+    for (int unsigned k = 0; k < RESETS; k++) begin
+      rst_n = 0;
+      req_valid = 0;
+      expect_q.delete();
+      for (int i = 0; i < WORDS; i++) begin
+        model[i]     = {$urandom, $urandom};
+        u_mem.mem[i] = model[i];
+      end
+      phase();
+      p_idle = 0;
+      repeat (4) @(negedge clk);
+      rst_n = 1;
+      if (k < RESETS - 1) while (sent < (total / RESETS) * (k + 1)) @(negedge clk);
+    end
   end
 
   always @(posedge clk) if (rst_n) begin
