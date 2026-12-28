@@ -1,4 +1,4 @@
-// P-core fetch: one aligned 8-byte block per cycle, along the path that p_bpred
+// P-core fetch: one aligned block per cycle, along the path that p_bpred
 // predicts. Return addresses come from a stack.
 //
 // Predictions never affect correctness: decode checks direct jumps and the
@@ -24,7 +24,7 @@ module p_fetch
     output logic [63:0]   req_addr,        // virtual
     input  logic          req_page_fault,  // belongs to req_addr
     input  logic          rsp_valid,
-    input  logic [63:0]   rsp_rdata,
+    input  logic [FETCH_W-1:0][15:0] rsp_rdata,
     input  logic          rsp_err,
 
     output logic          out_valid,
@@ -32,9 +32,9 @@ module p_fetch
     input  logic [$clog2(BLKQ_DEPTH):0] out_count  // blocks waiting outside
 );
   typedef struct packed {
-    logic [63:3] block;
-    logic [1:0]  first;
-    logic [1:0]  last;
+    logic [63:BLK] block;
+    slot_t       first;
+    slot_t       last;
     logic        taken;
     logic [63:1] target;
     bpred_t      bp;
@@ -44,13 +44,14 @@ module p_fetch
   logic [63:1] pc, pc_n, btb_target, target;
   ghr_t ghr, ghr_n;
   logic nopred, taken, fire;
-  logic [1:0] last, not_taken;
+  slot_t last;
+  logic [$clog2(BTB_WAYS):0] not_taken;
   br_kind_e kind;
   bpred_t bp;
 
   p_bpred u_bpred (
-      .clk, .rst_n, .next_block(pc_n[63:3]), .next_ghr(ghr_n),
-      .block(pc[63:3]), .first(pc[2:1]), .off(nopred),
+      .clk, .rst_n, .next_block(pc_n[63:BLK]), .next_ghr(ghr_n),
+      .block(pc[63:BLK]), .first(pc[BLK-1:1]), .off(nopred),
       .taken, .last, .kind, .target(btb_target), .not_taken,
       .way(bp.way), .useful(bp.useful), .victim(bp.victim), .train
   );
@@ -78,7 +79,7 @@ module p_fetch
     end
   end
   always_ff @(posedge clk) begin
-    if (push) ras[ras_n] <= redirect ? redirect_to.link : {pc[63:3], last} + 1'b1;
+    if (push) ras[ras_n] <= redirect ? redirect_to.link : {pc[63:BLK], last} + 1'b1;
   end
 
   // ------------------------------------------------------------------ next pc
@@ -89,7 +90,7 @@ module p_fetch
       pc_n = redirect_to.pc[63:1];
       if (redirect_to.restore) ghr_n = redirect_to.ghr;
     end else if (fire) begin
-      pc_n  = taken ? target : {pc[63:3] + 1'b1, 2'b00};
+      pc_n  = taken ? target : {pc[63:BLK] + 1'b1, {(BLK - 1) {1'b0}}};
       ghr_n = ghr << not_taken;
       if (taken && kind == BR_COND) ghr_n = {ghr_n[GHR_W-2:0], 1'b1};
     end
@@ -103,11 +104,11 @@ module p_fetch
 
   assign live      = inflight - drop;
   assign req_valid = !redirect && !inflight[3] && 5'(out_count) + 5'(live) < 5'(BLKQ_DEPTH);
-  assign req_addr  = {pc[63:3], 3'b000};
+  assign req_addr  = {pc[63:BLK], {BLK{1'b0}}};
   assign fire      = req_valid && req_ready;
 
   always_ff @(posedge clk) begin
-    if (fire) pend[pend_tail] <= {pc[63:3], pc[2:1], last, taken, target, bp, req_page_fault};
+    if (fire) pend[pend_tail] <= {pc[63:BLK], pc[BLK-1:1], last, taken, target, bp, req_page_fault};
   end
 
   always_ff @(posedge clk or negedge rst_n) begin

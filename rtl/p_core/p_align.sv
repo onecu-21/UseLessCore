@@ -1,4 +1,4 @@
-// Cuts fetched 8-byte blocks into instructions of 2 or 4 bytes, one block per
+// Cuts fetched blocks into instructions of 2 or 4 bytes, one block per
 // cycle, and expands the short ones. Blocks wait in a small queue; an empty queue
 // is bypassed.
 //
@@ -20,9 +20,9 @@ module p_align
     input  block_t        in,
     output logic [$clog2(BLKQ_DEPTH):0] count,
 
-    input  logic          out_room,  // space for four
-    output logic [3:0]    push,      // any of the slots, the lowest is the oldest
-    output finstr_t [3:0] out
+    input  logic          out_room,  // space for a whole block
+    output logic [FETCH_W-1:0] push,      // any of the slots, the lowest is the oldest
+    output finstr_t [FETCH_W-1:0] out
 );
   localparam int unsigned PtrW = $clog2(BLKQ_DEPTH);
 
@@ -40,43 +40,43 @@ module p_align
   logic [15:0] half;
   logic [63:1] half_pc;
 
-  logic [3:0][15:0] parcel;
+  logic [FETCH_W-1:0][15:0] parcel;
   assign parcel = b.data;
 
-  logic [3:0] short_, second, ends, emit;
+  logic [FETCH_W-1:0] short_, second, ends, emit;
   logic more, keep;  // in the loop: parcel k continues an instruction / at the end
   always_comb begin
     more   = half_valid;
     second = '0;
     ends   = '0;
-    for (int k = 0; k < 4; k++) begin
+    for (int k = 0; k < FETCH_W; k++) begin
       short_[k] = rvc_en && parcel[k][1:0] != 2'b11;
-      if (2'(k) >= b.first && 2'(k) <= b.last) begin
+      if (slot_t'(k) >= b.first && slot_t'(k) <= b.last) begin
         second[k] = more;
         ends[k]   = more || short_[k];
         more      = !ends[k];
       end
     end
     keep = more;
-    for (int k = 0; k < 4; k++)
-      emit[k] = b.err ? 2'(k) == b.first : ends[k] || (keep && b.taken && 2'(k) == b.last);
+    for (int k = 0; k < FETCH_W; k++)
+      emit[k] = b.err ? slot_t'(k) == b.first : ends[k] || (keep && b.taken && slot_t'(k) == b.last);
   end
 
   // A reserved encoding stays as it is, and the decoder refuses it.
-  logic [3:0][31:0] c_instr;
-  logic [3:0] c_bad;
-  for (genvar k = 0; k < 4; k++) begin : g_slot
+  logic [FETCH_W-1:0][31:0] c_instr;
+  logic [FETCH_W-1:0] c_bad;
+  for (genvar k = 0; k < FETCH_W; k++) begin : g_slot
     logic [15:0] prev;
-    assign prev = k == 0 ? half : parcel[(k+3)%4];
+    assign prev = k == 0 ? half : parcel[(k+FETCH_W-1)%FETCH_W];
     rv_cexp u_cexp (.c(parcel[k]), .instr(c_instr[k]), .illegal(c_bad[k]));
     always_comb begin
       out[k]             = '0;
-      out[k].pc          = {b.block, 2'(k), 1'b0};
+      out[k].pc          = {b.block, slot_t'(k), 1'b0};
       out[k].instr       = c_instr[k];
       out[k].rvc         = 1'b1;
       out[k].raw         = parcel[k];
       if (second[k]) begin
-        out[k].pc    = k == 0 ? {half_pc, 1'b0} : {b.block, 2'(k - 1), 1'b0};
+        out[k].pc    = k == 0 ? {half_pc, 1'b0} : {b.block, slot_t'(k - 1), 1'b0};
         out[k].instr = {parcel[k], prev};
         out[k].rvc   = 1'b0;
         out[k].raw   = prev;
@@ -85,20 +85,20 @@ module p_align
       out[k].err         = b.err;
       out[k].err_second  = b.err && second[k];
       out[k].page_fault  = b.page_fault;
-      out[k].pred_taken  = b.taken && ends[k] && 2'(k) == b.last && !b.err;
+      out[k].pred_taken  = b.taken && ends[k] && slot_t'(k) == b.last && !b.err;
       out[k].pred_target = {b.target, 1'b0};
       out[k].bp.ghr      = b.bp.ghr;
       out[k].bp.ras      = b.bp.ras;
       out[k].bp.useful   = b.bp.useful;
       out[k].bp.way      = b.bp.victim;
-      for (int w = 0; w < 2; w++) begin
-        if (b.bp.way[w].hit && b.bp.way[w].slot == 2'(k)) begin
+      for (int w = 0; w < BTB_WAYS; w++) begin
+        if (b.bp.way[w].hit && b.bp.way[w].slot == slot_t'(k)) begin
           out[k].bp.known = 1'b1;
-          out[k].bp.way   = w == 1;
+          out[k].bp.way   = way_t'(w);
           out[k].bp.dir   = b.bp.way[w].dir;
         end
         if (b.bp.way[w].hit && b.bp.way[w].kind == BR_COND && int'(b.bp.way[w].slot) < k)
-          out[k].bp.earlier = out[k].bp.earlier + 2'd1;
+          out[k].bp.earlier = out[k].bp.earlier + 1'b1;
       end
     end
   end
@@ -109,8 +109,8 @@ module p_align
   always_ff @(posedge clk) begin
     if (in_valid) mem[tail[PtrW-1:0]] <= in;
     if (take) begin
-      half    <= parcel[3];
-      half_pc <= {b.block, 2'd3};
+      half    <= parcel[FETCH_W-1];
+      half_pc <= {b.block, slot_t'('1)};
     end
   end
   always_ff @(posedge clk or negedge rst_n) begin
@@ -137,7 +137,7 @@ module p_align
   assert property (@(posedge clk) disable iff (!rst_n)
                    count <= (PtrW + 1)'(BLKQ_DEPTH));
   // Without a predicted jump a block always ends with its last parcel.
-  assert property (@(posedge clk) disable iff (!rst_n) in_valid && !in.taken |-> in.last == 2'd3);
+  assert property (@(posedge clk) disable iff (!rst_n) in_valid && !in.taken |-> in.last == '1);
   // A half continues at the start of a block.
-  assert property (@(posedge clk) disable iff (!rst_n) valid && half_valid |-> b.first == 2'd0);
+  assert property (@(posedge clk) disable iff (!rst_n) valid && half_valid |-> b.first == '0);
 endmodule

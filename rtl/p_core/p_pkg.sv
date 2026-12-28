@@ -5,6 +5,10 @@
 package p_pkg;
   import rv_pkg::*;
 
+  localparam int unsigned DW         = 4;   // instructions decoded, renamed and committed per cycle
+  localparam int unsigned FETCH_W    = 8;   // parcels (2 bytes) in a fetched block, 4 or 8
+  localparam int unsigned IPORTS     = 3;   // integer issue ports
+  localparam int unsigned WAKES      = IPORTS + 2;  // and loads, floating point
   localparam int unsigned ROB_DEPTH  = 64;
   localparam int unsigned AREGS      = 64;  // x0 to x31, then f0 to f31
   localparam int unsigned PREGS      = 128;
@@ -15,12 +19,13 @@ package p_pkg;
   localparam int unsigned IQ_INT     = 24;
   localparam int unsigned IQ_MEM     = 16;
   localparam int unsigned IQ_FP      = 16;
-  localparam int unsigned BLKQ_DEPTH = 8;   // fetched blocks that are not cut yet
-  localparam int unsigned IBUF_DEPTH = 16;
-  localparam int unsigned UOPQ_DEPTH = 8;
+  localparam int unsigned BLKQ_DEPTH = 4;   // fetched blocks that are not cut yet
+  localparam int unsigned IBUF_DEPTH = 32;
+  localparam int unsigned UOPQ_DEPTH = 16;
   localparam int unsigned RAS_DEPTH  = 16;
-  localparam int unsigned BTB_SETS   = 256;  // of two
-  localparam int unsigned BIM_DEPTH  = 256;  // blocks with four counters
+  localparam int unsigned BTB_SETS   = 256;
+  localparam int unsigned BTB_WAYS   = 4;    // known jumps in a block
+  localparam int unsigned BIM_DEPTH  = 256;  // blocks with a counter for each parcel
   localparam int unsigned TAGE_N     = 3;
   localparam int unsigned TAGE_DEPTH = 512;
   localparam int unsigned TAGE_TAG   = 8;
@@ -36,6 +41,10 @@ package p_pkg;
   typedef logic [$clog2(PREGS)-1:0]      preg_t;  // p0 is always zero (x0)
   typedef logic [$clog2(RAS_DEPTH)-1:0]  ras_ptr_t;
   typedef logic [GHR_W-1:0]              ghr_t;
+
+  localparam int unsigned BLK = $clog2(FETCH_W) + 1;  // lowest address bit of a block
+  typedef logic [BLK-2:0] slot_t;  // parcel in a block
+  typedef logic [$clog2(BTB_WAYS)-1:0] way_t;
 
   typedef enum logic [1:0] {BR_COND, BR_JUMP, BR_CALL, BR_RET} br_kind_e;
 
@@ -57,7 +66,7 @@ package p_pkg;
   typedef struct packed {
     logic       hit;
     br_kind_e   kind;
-    logic [1:0] slot;  // its last parcel
+    slot_t      slot;  // its last parcel
     dir_t       dir;
   } bway_t;
 
@@ -66,8 +75,8 @@ package p_pkg;
     ghr_t              ghr;
     ras_ptr_t          ras;
     logic [TAGE_N-1:0] useful;  // of the entries that were read
-    logic              victim;
-    bway_t [1:0]       way;
+    way_t              victim;
+    bway_t [BTB_WAYS-1:0] way;
   } bpred_t;
 
   // The same for one instruction
@@ -76,8 +85,8 @@ package p_pkg;
     ras_ptr_t          ras;
     logic [TAGE_N-1:0] useful;
     logic              known;
-    logic              way;      // where it is, or should go, in the BTB
-    logic [1:0]        earlier;  // known branches before it in the block
+    way_t              way;      // where it is, or should go, in the BTB
+    logic [$clog2(BTB_WAYS):0] earlier;  // known branches before it in the block
     dir_t              dir;
   } binfo_t;
 
@@ -99,15 +108,15 @@ package p_pkg;
     logic        nopred;   // no prediction for the first block
   } redirect_t;
 
-  // Fetched block of 8 bytes. Its parcels (2 bytes each) `first` to `last` are
+  // Fetched block. Its parcels (2 bytes each) `first` to `last` are
   // on the predicted path.
   typedef struct packed {
-    logic [63:3] block;
-    logic [63:0] data;
+    logic [63:BLK] block;
+    logic [FETCH_W-1:0][15:0] data;
     logic        err;
     logic        page_fault;  // kind of the error
-    logic [1:0]  first;
-    logic [1:0]  last;
+    slot_t       first;
+    slot_t       last;
     logic        taken;       // a jump that ends with parcel `last` is predicted
     logic [63:1] target;
     bpred_t      bp;

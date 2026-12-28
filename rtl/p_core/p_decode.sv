@@ -1,4 +1,4 @@
-// P-core decode: two instructions per cycle. Corrects predictions that can be
+// P-core decode: DW instructions per cycle. Corrects predictions that can be
 // checked without register values, and returns that fetch did not know.
 module p_decode
   import rv_pkg::*;
@@ -10,23 +10,22 @@ module p_decode
     output ras_ptr_t      ret_ptr,    // entry of the return address stack
     input  logic [63:1]   ret_addr,
 
-    input  logic [1:0]    in_valid,
-    input  finstr_t [1:0] in,
-    output logic [1:0]    pop_n,
-    input  logic          out_room,   // space for two
-    output logic [1:0]    push_n,
-    output dop_t [1:0]    out,
+    input  logic [DW-1:0] in_valid,
+    input  finstr_t [DW-1:0] in,
+    output logic [$clog2(DW+1)-1:0] pop_n,
+    input  logic          out_room,   // space for DW
+    output logic [DW-1:0] push,
+    output dop_t [DW-1:0] out,
 
     // Registered: takes effect in the cycle after the instruction is decoded
     output logic          redirect,
     output redirect_t     redirect_to,
     output train_t        train       // direct jumps that fetch did not know
 );
-  dec_t [1:0] raw, d;
-  logic [1:0] call, ret, fix, take;
-  logic [1:0][31:0] instr;
-  logic [1:0][63:0] seq, direct, fix_pc;
-  logic take0, take1;
+  dec_t [DW-1:0] raw, d;
+  logic [DW-1:0] call, ret, fix, take, jal;
+  logic [DW-1:0][31:0] instr;
+  logic [DW-1:0][63:0] seq, direct, fix_pc;
 
   // a + b == s, without a carry chain
   function automatic logic adds_to(input logic [63:0] a, input logic [63:0] b,
@@ -34,7 +33,7 @@ module p_decode
     return (a ^ b ^ s) == {(a[62:0] & b[62:0]) | ((a[62:0] | b[62:0]) & ~s[62:0]), 1'b0};
   endfunction
 
-  for (genvar i = 0; i < 2; i++) begin : g_dec
+  for (genvar i = 0; i < DW; i++) begin : g_dec
     assign instr[i] = in[i].instr;
     rv_decoder u_dec (.instr(instr[i]), .dec(raw[i]));
 
@@ -65,6 +64,7 @@ module p_decode
         fix[i]    = in[i].pred_taken;
       end
     end
+    assign jal[i] = d[i].jal;
     assign ret[i] = raw[i].jalr && jump_kind(instr[i]) == BR_RET && !in[i].pred_taken
                  && !in[i].err && !in[i].refetch;
     always_comb begin
@@ -81,19 +81,30 @@ module p_decode
     end
   end
 
-  // Nothing after a corrected instruction, and one lookup in the stack
-  assign take0   = in_valid[0] && out_room && !redirect && !flush;
-  assign take1   = take0 && in_valid[1] && !fix[0] && ret != 2'b11;
-  assign take    = {take1, take0};
-  assign pop_n   = 2'(take[0]) + 2'(take[1]);
-  assign push_n  = 2'(take[0] && !in[0].refetch) + 2'(take[1] && !in[1].refetch);
-  assign ret_ptr = ret[0] ? in[0].bp.ras : in[1].bp.ras;
-
-  logic s;  // the instruction that is corrected
-  assign s = !(take[0] && fix[0]);
+  // Nothing after a corrected instruction. Returns are always corrected here,
+  // so only the first one of a group needs the stack.
+  logic go;
+  logic [$clog2(DW)-1:0] s;  // the instruction that is corrected
+  always_comb begin
+    go      = out_room && !redirect && !flush;
+    pop_n   = '0;
+    s       = '0;
+    ret_ptr = in[DW-1].bp.ras;
+    for (int i = 0; i < DW; i++) begin
+      if (i > 0 && fix[(i+DW-1)%DW]) go = 1'b0;
+      go      = go && in_valid[i];
+      take[i] = go;
+      push[i] = go && !in[i].refetch;
+      if (go) pop_n = ($clog2(DW + 1))'(i + 1);
+    end
+    for (int i = DW - 1; i >= 0; i--) begin
+      if (fix[i]) s = ($clog2(DW))'(i);
+      if (ret[i]) ret_ptr = in[i].bp.ras;
+    end
+  end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) redirect <= 1'b0;
-    else redirect <= (take[0] && fix[0]) || (take[1] && fix[1]);
+    else redirect <= (take & fix) != '0;
   end
   always_ff @(posedge clk) begin
     redirect_to.pc      <= fix_pc[s];
@@ -103,7 +114,7 @@ module p_decode
     redirect_to.call    <= call[s];
     redirect_to.link    <= seq[s][63:1];
     redirect_to.nopred  <= in[s].refetch;
-    train.valid  <= (take[0] && fix[0] && d[0].jal) || (take[1] && fix[1] && !fix[0] && d[1].jal);
+    train.valid  <= (take & fix & jal) != '0;
     train.kind   <= call[s] ? BR_CALL : BR_JUMP;
     train.taken  <= 1'b1;
     train.miss   <= 1'b1;

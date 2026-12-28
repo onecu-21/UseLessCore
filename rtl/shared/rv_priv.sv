@@ -36,7 +36,7 @@ module rv_priv
     input  logic        sret,
     output logic [63:0] mepc,
     output logic [63:0] sepc,
-    input  logic [ 1:0] retire,
+    input  logic [ 2:0] retire,
     input  logic [ 4:0] fflags_set,  // floating-point exceptions of these instructions
     input  logic        fs_dirty,    // they changed the floating-point state
 

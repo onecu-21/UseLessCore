@@ -1,7 +1,8 @@
-// Issue queue. Picks the oldest ready instructions, up to two per cycle.
+// Issue queue. Picks the oldest ready instructions, up to one per port.
 //
-// Port 0 can execute everything except `late` instructions, port 1 everything
-// except port0_only instructions. With DUAL = 0 only port 0 exists.
+// With one port everything goes there. With three ports, port 0 also takes
+// port0_only instructions and port 1 `late` ones, which come first on their
+// port; all others go to any port that is left.
 //
 // Dependents of a load wake up as if it hits the cache. If it does not, `cancel`
 // comes one cycle after the wake-up: instructions that were just picked because
@@ -11,106 +12,155 @@ module p_iq
 #(
     parameter int unsigned DEPTH = 24,
     parameter int unsigned PW    = 32,  // payload width
-    parameter bit          DUAL  = 1'b1
+    parameter int unsigned PORTS = 3    // 1 or 3
 ) (
-    input  logic               clk,
-    input  logic               rst_n,
-    input  flush_t             flush,
-    input  rob_id_t            rob_head,
+    input  logic                     clk,
+    input  logic                     rst_n,
+    input  flush_t                   flush,
+    input  rob_id_t                  rob_head,
 
-    input  logic               port1_booked,  // only `late` instructions may use port 1
-    input  logic               div_busy,
-    input  logic               hold,          // nothing may issue; comes late
+    input  logic                     port1_booked,  // only `late` instructions may use port 1
+    input  logic                     div_busy,
+    input  logic                     hold,          // nothing may issue; comes late
 
-    output logic               room,       // space for two
-    input  logic [1:0]         enq_valid,
-    input  iq_tag_t [1:0]      enq_tag,
-    input  logic [1:0][PW-1:0] enq_payload,
+    output logic                     room,       // space for DW
+    input  logic [DW-1:0]            enq_valid,
+    input  iq_tag_t [DW-1:0]         enq_tag,
+    input  logic [DW-1:0][PW-1:0]    enq_payload,
 
-    input  logic [3:0]         wake_valid,
-    input  preg_t [3:0]        wake_preg,
-    input  logic               cancel,
-    input  preg_t              cancel_preg,
+    input  logic [WAKES-1:0]         wake_valid,
+    input  preg_t [WAKES-1:0]        wake_preg,
+    input  logic                     cancel,
+    input  preg_t                    cancel_preg,
 
-    output logic [1:0]         iss_valid,
-    output iq_tag_t [1:0]      iss_tag,
-    output logic [1:0][PW-1:0] iss_payload
+    output logic [PORTS-1:0]         iss_valid,
+    output iq_tag_t [PORTS-1:0]      iss_tag,
+    output logic [PORTS-1:0][PW-1:0] iss_payload
 );
-  logic [DEPTH-1:0] valid, req, pick0, pick1, req0, req1, enq0, enq1, valid_n;
-  logic [1:0] stay;
+  logic [DEPTH-1:0] valid, req, valid_n, new_;
+  logic [PORTS-1:0][DEPTH-1:0] pick;
+  logic [PORTS-1:0] stay;
+  logic [DW-1:0][DEPTH-1:0] free, enq;
   logic [DEPTH-1:0][DEPTH-1:0] older;  // older[i][j]: i entered before j
   iq_tag_t tag[DEPTH];
   logic [PW-1:0] payload[DEPTH];
 
-  function automatic logic woken(input preg_t p, input logic [3:0] v, input preg_t [3:0] w);
-    return (v[0] && w[0] == p) || (v[1] && w[1] == p) || (v[2] && w[2] == p)
-        || (v[3] && w[3] == p);
+  function automatic logic woken(input preg_t p, input logic [WAKES-1:0] v,
+                                 input preg_t [WAKES-1:0] w);
+    woken = 1'b0;
+    for (int k = 0; k < WAKES; k++) if (v[k] && w[k] == p) woken = 1'b1;
   endfunction
 
-  // One-hot oldest member of a set
-  function automatic logic [DEPTH-1:0] oldest(input logic [DEPTH-1:0] set,
-                                              input logic [DEPTH-1:0][DEPTH-1:0] old);
+  // Number of members of a set, but at most 3
+  function automatic logic [1:0] count3(input logic [DEPTH-1:0] set);
+    logic [31:0][1:0] n;
+    logic [2:0] s;
+    n = '0;
+    for (int i = 0; i < DEPTH; i++) n[i] = {1'b0, set[i]};
+    for (int l = 16; l > 0; l = l / 2) begin
+      for (int i = 0; i < l; i++) begin
+        s    = {1'b0, n[2*i]} + {1'b0, n[2*i+1]};
+        n[i] = s[2] ? 2'd3 : s[1:0];
+      end
+    end
+    return n[0];
+  endfunction
+
+  // One-hot member of a set that has exactly `rank` older members
+  function automatic logic [DEPTH-1:0] ranked(input logic [DEPTH-1:0] set,
+                                              input logic [DEPTH-1:0][DEPTH-1:0] old,
+                                              input logic [1:0] rank);
+    logic [DEPTH-1:0] before_;
     for (int i = 0; i < DEPTH; i++) begin
-      oldest[i] = set[i];
-      for (int j = 0; j < DEPTH; j++) if (set[j] && old[j][i]) oldest[i] = 1'b0;
+      for (int j = 0; j < DEPTH; j++) before_[j] = set[j] && old[j][i];
+      ranked[i] = set[i] && (rank == 2'd0 ? before_ == '0 : count3(before_) == rank);
     end
   endfunction
 
-  always_comb begin
-    for (int i = 0; i < DEPTH; i++) req[i] = valid[i] && tag[i].rdy1 && tag[i].rdy2 && tag[i].rdy3;
-    if (flush.valid) req = '0;
-    req1 = req;
-    for (int i = 0; i < DEPTH; i++) begin
-      if (tag[i].port0_only || !DUAL) req1[i] = 1'b0;
-      if (tag[i].late ? tag[i].div && div_busy : port1_booked) req1[i] = 1'b0;
+  always_comb
+    for (int i = 0; i < DEPTH; i++)
+      req[i] = valid[i] && tag[i].rdy1 && tag[i].rdy2 && tag[i].rdy3 && !flush.valid
+            && !(tag[i].div && div_busy);
+
+  if (PORTS == 1) begin : g_one
+    assign pick[0] = ranked(req, older, 2'd0);
+    logic unused;
+    assign unused = &{1'b0, port1_booked};
+  end else begin : g_three
+    logic [DEPTH-1:0] first, late, any;
+    logic [2:0][DEPTH-1:0] by_rank;
+    logic p0_free, p1_free;
+    always_comb begin
+      for (int i = 0; i < DEPTH; i++) begin
+        first[i] = req[i] && tag[i].port0_only;
+        late[i]  = req[i] && tag[i].late;
+        any[i]   = req[i] && !tag[i].port0_only && !tag[i].late;
+      end
+      for (int r = 0; r < 3; r++) by_rank[r] = ranked(any, older, 2'(r));
+      p0_free = first == '0;
+      p1_free = late == '0 && !port1_booked;
+      pick[2] = by_rank[0];
+      pick[1] = late != '0 ? ranked(late, older, 2'd0) : port1_booked ? '0 : by_rank[1];
+      pick[0] = !p0_free ? ranked(first, older, 2'd0) : p1_free ? by_rank[2] : by_rank[1];
     end
-    // With a single candidate port 0 stays idle, which is harmless.
-    pick1 = oldest(req1, older);
-    req0  = req & ~pick1;
-    for (int i = 0; i < DEPTH; i++) if (tag[i].late || (!DUAL && tag[i].div && div_busy)) req0[i] = 1'b0;
-    pick0 = oldest(req0, older);
   end
 
   always_comb begin
     iss_tag     = '0;
     iss_payload = '0;
-    for (int i = 0; i < DEPTH; i++) begin
-      if (pick0[i]) begin
-        iss_tag[0]     |= tag[i];
-        iss_payload[0] |= payload[i];
+    for (int p = 0; p < PORTS; p++) begin
+      for (int i = 0; i < DEPTH; i++) begin
+        if (pick[p][i]) begin
+          iss_tag[p]     |= tag[i];
+          iss_payload[p] |= payload[i];
+        end
       end
-      if (pick1[i]) begin
-        iss_tag[1]     |= tag[i];
-        iss_payload[1] |= payload[i];
+      stay[p] = hold || (cancel && (iss_tag[p].ps1 == cancel_preg || iss_tag[p].ps2 == cancel_preg
+                           || iss_tag[p].ps3 == cancel_preg));
+      iss_valid[p] = pick[p] != '0 && !stay[p];
+    end
+  end
+
+  // The lowest free entries, one for each slot
+  logic [DEPTH:0][$clog2(DW+1)-1:0] below;  // free entries below, at most DW
+  always_comb begin
+    below = '0;
+    free  = '0;
+    for (int i = 0; i < DEPTH; i++) begin
+      below[i+1] = below[i];
+      if (!valid[i] && below[i] != ($clog2(DW + 1))'(DW)) begin
+        below[i+1] = below[i] + 1'b1;
+        for (int k = 0; k < DW; k++) free[k][i] = below[i] == ($clog2(DW + 1))'(k);
       end
     end
   end
   always_comb begin
-    for (int p = 0; p < 2; p++)
-      stay[p] = hold || (cancel && (iss_tag[p].ps1 == cancel_preg || iss_tag[p].ps2 == cancel_preg
-                           || iss_tag[p].ps3 == cancel_preg));
-    iss_valid = {pick1 != '0, pick0 != '0} & ~stay;
+    for (int k = 0; k < DW; k++) enq[k] = enq_valid[k] ? free[k] : '0;
+    new_ = '0;
+    for (int k = 0; k < DW; k++) new_ |= enq[k];
   end
-
-  // The two lowest free entries
-  logic [DEPTH-1:0] free0, free1;
-  assign free0 = ~valid & (valid + 1'b1);  // one-hot
-  assign free1 = ~(valid | free0) & ((valid | free0) + 1'b1);
-  assign room  = free1 != '0;
-  assign enq0  = enq_valid[0] ? free0 : '0;
-  assign enq1  = enq_valid[1] ? free1 : '0;
+  assign room = below[DEPTH] == ($clog2(DW + 1))'(DW);
 
   always_comb begin
     valid_n = valid;
-    if (iss_valid[0]) valid_n &= ~pick0;
-    if (iss_valid[1]) valid_n &= ~pick1;
+    for (int p = 0; p < PORTS; p++) if (iss_valid[p]) valid_n &= ~pick[p];
     for (int i = 0; i < DEPTH; i++) if (killed(flush, tag[i].rob, rob_head)) valid_n[i] = 1'b0;
-    valid_n |= enq0 | enq1;
+    valid_n |= new_;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) valid <= '0;
     else valid <= valid_n;
+  end
+
+  // Entry i comes before entry j, and both are new
+  logic [DEPTH-1:0][DEPTH-1:0] new_before;
+  always_comb begin
+    new_before = '0;
+    for (int i = 0; i < DEPTH; i++)
+      for (int j = 0; j < DEPTH; j++)
+        for (int a = 0; a < DW; a++)
+          for (int b = a + 1; b < DW; b++) if (enq[a][i] && enq[b][j]) new_before[i][j] = 1'b1;
   end
 
   always_ff @(posedge clk) begin
@@ -121,23 +171,22 @@ module p_iq
       if (cancel && tag[i].ps1 == cancel_preg) tag[i].rdy1 <= 1'b0;
       if (cancel && tag[i].ps2 == cancel_preg) tag[i].rdy2 <= 1'b0;
       if (cancel && tag[i].ps3 == cancel_preg) tag[i].rdy3 <= 1'b0;
-      if (enq0[i]) begin
-        tag[i]     <= enq_tag[0];
-        payload[i] <= enq_payload[0];
+      for (int k = 0; k < DW; k++) begin
+        if (enq[k][i]) begin
+          tag[i]     <= enq_tag[k];
+          payload[i] <= enq_payload[k];
+        end
       end
-      if (enq1[i]) begin
-        tag[i]     <= enq_tag[1];
-        payload[i] <= enq_payload[1];
-      end
-    end
-    // A new entry is younger than all others.
-    for (int i = 0; i < DEPTH; i++) begin
+      // A new entry is younger than all others.
       for (int j = 0; j < DEPTH; j++) begin
-        if (enq1[i]) older[i][j] <= 1'b0;
-        else if (enq1[j]) older[i][j] <= 1'b1;
-        else if (enq0[i]) older[i][j] <= 1'b0;
-        else if (enq0[j]) older[i][j] <= 1'b1;
+        if (new_[i]) older[i][j] <= new_before[i][j];
+        else if (new_[j]) older[i][j] <= 1'b1;
       end
     end
+  end
+
+  if (PORTS == 3) begin : g_check
+    assert property (@(posedge clk) disable iff (!rst_n)
+                     (pick[0] & pick[1]) == '0 && (pick[0] & pick[2]) == '0 && (pick[1] & pick[2]) == '0);
   end
 endmodule

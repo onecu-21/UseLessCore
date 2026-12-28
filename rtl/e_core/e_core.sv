@@ -464,7 +464,7 @@ module e_core
       .csr_pc1(m.pc[1]), .csr_wdata(m_wdata), .csr_rdata, .csr_illegal,
       .trap_valid(m_trap), .trap_intr(m_intr), .trap_cause, .trap_pc(m.pc), .trap_tval, .trap_vector,
       .mret(m_commit && m.dec.mret), .sret(m_commit && m.dec.sret), .mepc, .sepc,
-      .retire({1'b0, m_commit}), .fflags_set(m_commit && m_has_flags ? m_flags : '0),
+      .retire({2'b0, m_commit}), .fflags_set(m_commit && m_has_flags ? m_flags : '0),
       .fs_dirty(m_commit && (m_has_flags || m.dec.rd_f)),
       .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
       .irq_valid, .irq_cause, .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr,

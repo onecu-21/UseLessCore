@@ -1,6 +1,6 @@
-// Branch prediction for one 8-byte block per cycle.
+// Branch prediction for one block per cycle.
 //
-// A two-way branch target buffer (BTB) knows up to two taken jumps of a block.
+// The branch target buffer (BTB) knows up to BTB_WAYS taken jumps of a block.
 // A jump belongs to the block that holds its last parcel (2 bytes), and `slot`
 // is that parcel. Directions come from a small TAGE predictor: a table of
 // two-bit counters, and three tagged tables that are indexed with more and
@@ -17,20 +17,20 @@ module p_bpred
 
     // The RAMs are read with the next address, so that their outputs belong
     // to the current one.
-    input  logic [63:3]       next_block,
+    input  logic [63:BLK]     next_block,
     input  ghr_t              next_ghr,
-    input  logic [63:3]       block,
-    input  logic [1:0]        first,      // parcels before this one do not count
+    input  logic [63:BLK]     block,
+    input  slot_t             first,      // parcels before this one do not count
     input  logic              off,        // no prediction for this block
 
     output logic              taken,
-    output logic [1:0]        last,       // last parcel on the predicted path
+    output slot_t             last,       // last parcel on the predicted path
     output br_kind_e          kind,
     output logic [63:1]       target,
-    output logic [1:0]        not_taken,  // known branches that are passed
-    output bway_t [1:0]       way,
+    output logic [$clog2(BTB_WAYS):0] not_taken,  // known branches that are passed
+    output bway_t [BTB_WAYS-1:0] way,
     output logic [TAGE_N-1:0] useful,
-    output logic              victim,     // way for a jump that is not known yet
+    output way_t              victim,     // way for a jump that is not known yet
 
     input  train_t            train
 );
@@ -42,44 +42,52 @@ module p_bpred
   // --------------------------------------------------------------------- BTB
   typedef struct packed {
     logic [BtbTagW-1:0] tag;
-    logic [1:0]         slot;
+    slot_t              slot;
     br_kind_e           kind;
     logic [63:1]        target;
   } btb_t;
 
-  logic [1:0][BTB_SETS-1:0] btb_valid;
-  btb_t [1:0] btb_q;
-  logic [1:0] match, btb_we;
-  logic toggle;
+  logic [BTB_WAYS-1:0][BTB_SETS-1:0] btb_valid;
+  btb_t [BTB_WAYS-1:0] btb_q;
+  logic [BTB_WAYS-1:0] match, btb_we;
+  way_t next_way, try_;
 
   // Known jumps only change if they had the wrong target.
   assign btb_we = train.valid && train.taken && (!train.bp.known || train.miss)
-                ? 2'b01 << train.bp.way : 2'b00;
+                ? BTB_WAYS'(1) << train.bp.way : '0;
 
-  for (genvar w = 0; w < 2; w++) begin : g_btb
+  for (genvar w = 0; w < BTB_WAYS; w++) begin : g_btb
     rv_ram #(
         .DEPTH(BTB_SETS), .WIDTH($bits(btb_t))
     ) u_btb (
-        .clk, .re(1'b1), .raddr(next_block[3+:SetW]), .rdata(btb_q[w]),
-        .we(btb_we[w]), .waddr(train.pc[3+:SetW]),
-        .wdata({train.pc[3+SetW+:BtbTagW], train.pc[2:1], train.kind, train.target})
+        .clk, .re(1'b1), .raddr(next_block[BLK+:SetW]), .rdata(btb_q[w]),
+        .we(btb_we[w]), .waddr(train.pc[BLK+:SetW]),
+        .wdata({train.pc[BLK+SetW+:BtbTagW], train.pc[BLK-1:1], train.kind, train.target})
     );
-    assign match[w] = btb_valid[w][block[3+:SetW]] && btb_q[w].tag == block[3+SetW+:BtbTagW];
+    assign match[w] = btb_valid[w][block[BLK+:SetW]] && btb_q[w].tag == block[BLK+SetW+:BtbTagW];
   end
-  assign victim = match[0] != match[1] ? match[0] : toggle;
+  // Round robin, but not over a jump of the same block
+  always_comb begin
+    victim = next_way;
+    try_   = '0;
+    for (int w = BTB_WAYS - 1; w >= 0; w--) begin
+      try_ = next_way + way_t'(w);
+      if (!match[try_]) victim = try_;
+    end
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       btb_valid <= '0;
-      toggle    <= 1'b0;
+      next_way  <= '0;
     end else begin
-      toggle <= !toggle;
-      for (int w = 0; w < 2; w++) if (btb_we[w]) btb_valid[w][train.pc[3+:SetW]] <= 1'b1;
+      next_way <= next_way + 1'b1;
+      for (int w = 0; w < BTB_WAYS; w++) if (btb_we[w]) btb_valid[w][train.pc[BLK+:SetW]] <= 1'b1;
     end
   end
 
   // --------------------------------------------------------------- directions
-  logic [3:0][1:0] bim_q;
+  logic [FETCH_W-1:0][1:0] bim_q;
   logic [TAGE_N-1:0][TAGE_TAG-1:0] tag_q, tag_n, tag_now, t_tag;
   logic [TAGE_N-1:0][2:0] ctr_q;
   logic [TAGE_N-1:0][IdxW-1:0] idx_n, t_idx;
@@ -129,12 +137,12 @@ module p_bpred
 
   for (genvar i = 0; i < TAGE_N; i++) begin : g_tage
     p_bhash #(.TABLE(i)) u_look (.block(next_block), .ghr(next_ghr), .idx(idx_n[i]), .tag(tag_n[i]));
-    p_bhash #(.TABLE(i)) u_train (.block(train.pc[63:3]), .ghr(train.bp.ghr), .idx(t_idx[i]), .tag(t_tag[i]));
+    p_bhash #(.TABLE(i)) u_train (.block(train.pc[63:BLK]), .ghr(train.bp.ghr), .idx(t_idx[i]), .tag(t_tag[i]));
     rv_ram #(
         .DEPTH(TAGE_DEPTH), .WIDTH(TAGE_TAG + 3)
     ) u_entry (
         .clk, .re(1'b1), .raddr(idx_n[i]), .rdata({tag_q[i], ctr_q[i]}),
-        .we(t_we[i]), .waddr(t_idx[i]), .wdata({t_tag[i] ^ TAGE_TAG'(train.pc[2:1]), t_wctr[i]})
+        .we(t_we[i]), .waddr(t_idx[i]), .wdata({t_tag[i] ^ TAGE_TAG'(train.pc[BLK-1:1]), t_wctr[i]})
     );
     rv_ram #(
         .DEPTH(TAGE_DEPTH), .WIDTH(1)
@@ -146,22 +154,22 @@ module p_bpred
   always_ff @(posedge clk) tag_now <= tag_n;
 
   // Without a tagged entry. A branch that is new here starts as weakly taken.
-  logic [3:0] bim_we;
+  logic [FETCH_W-1:0] bim_we;
   assign bim_we = (t_cond && !t_dir.has_tag)
                || (train.valid && train.kind == BR_COND && !train.bp.known && train.taken)
-                ? 4'b0001 << train.pc[2:1] : 4'b0000;
+                ? FETCH_W'(1) << train.pc[BLK-1:1] : '0;
   rv_ram #(
-      .DEPTH(BIM_DEPTH), .WIDTH(8), .WE_W(4)
+      .DEPTH(BIM_DEPTH), .WIDTH(2 * FETCH_W), .WE_W(FETCH_W)
   ) u_bim (
-      .clk, .re(1'b1), .raddr(next_block[3+:BimW]), .rdata(bim_q),
-      .we(bim_we), .waddr(train.pc[3+:BimW]), .wdata({4{train.bp.known ? t_ctr[1:0] : 2'd2}})
+      .clk, .re(1'b1), .raddr(next_block[BLK+:BimW]), .rdata(bim_q),
+      .we(bim_we), .waddr(train.pc[BLK+:BimW]), .wdata({FETCH_W{train.bp.known ? t_ctr[1:0] : 2'd2}})
   );
 
   // -------------------------------------------------------------- prediction
-  logic [1:0] go;
-  logic sel;
+  logic [BTB_WAYS-1:0] go;
+  way_t sel;
   always_comb begin
-    for (int w = 0; w < 2; w++) begin
+    for (int w = 0; w < BTB_WAYS; w++) begin
       way[w].hit        = match[w] && btb_q[w].slot >= first && !off;
       way[w].kind       = btb_q[w].kind;
       way[w].slot       = btb_q[w].slot;
@@ -179,14 +187,16 @@ module p_bpred
       end
       go[w] = way[w].hit && (way[w].kind != BR_COND || dir_taken(way[w].dir));
     end
-    sel    = go[1] && (!go[0] || way[1].slot < way[0].slot);
+    sel    = '0;
+    for (int w = 1; w < BTB_WAYS; w++)
+      if (go[w] && (!go[sel] || way[w].slot < way[sel].slot)) sel = way_t'(w);
     taken  = go != '0;
-    last   = taken ? way[sel].slot : 2'd3;
+    last   = taken ? way[sel].slot : '1;
     kind   = way[sel].kind;
     target = btb_q[sel].target;
     not_taken = '0;
-    for (int w = 0; w < 2; w++)
-      if (way[w].hit && !go[w] && (!taken || way[w].slot < last)) not_taken = not_taken + 2'd1;
+    for (int w = 0; w < BTB_WAYS; w++)
+      if (way[w].hit && !go[w] && (!taken || way[w].slot < last)) not_taken = not_taken + 1'b1;
   end
 
   logic unused;

@@ -42,14 +42,14 @@ module p_lsu
     output logic         room,  // space for two loads and two stores
     output lq_id_t       lq_tail,
     output sq_id_t       sq_tail,
-    input  logic [1:0]   disp_load,
-    input  logic [1:0]   disp_store,
-    input  preg_t [1:0]  disp_ps2,   // store data
-    input  logic [1:0]   disp_rdy2,
-    input  rob_id_t [1:0] disp_rob,
+    input  logic [DW-1:0] disp_load,    // together at most two
+    input  logic [DW-1:0] disp_store,
+    input  preg_t [DW-1:0] disp_ps2,   // store data
+    input  logic [DW-1:0] disp_rdy2,
+    input  rob_id_t [DW-1:0] disp_rob,
 
-    input  logic [3:0]   wake_valid,
-    input  preg_t [3:0]  wake_preg,
+    input  logic [WAKES-1:0] wake_valid,
+    input  preg_t [WAKES-1:0] wake_preg,
 
     // Store data: read from the register file in the cycle after the pick
     output preg_t        sd_preg,
@@ -71,8 +71,8 @@ module p_lsu
     input  logic         agu_rd_we,
     output logic         agu_has_data,  // the store has its data already
 
-    input  logic [1:0]   cmt_loads,   // number committing this cycle
-    input  logic [1:0]   cmt_stores,
+    input  logic [$clog2(DW+1)-1:0] cmt_loads,   // number committing this cycle
+    input  logic [$clog2(DW+1)-1:0] cmt_stores,
     output logic         sq_empty,
 
     // Wakes up the dependents of a load, two cycles before its result if it is
@@ -192,7 +192,11 @@ module p_lsu
   rob_id_t sq_rob[SQ_DEPTH];
   logic [SQ_DEPTH-1:0] sq_ready, sq_sent, sq_filled;  // register / picked / data
   logic sd_pick, sd_valid;
-  logic [SqW-1:0] sd_sel, sd_id, di, new1;
+  logic [SqW-1:0] sd_sel, sd_id, di;
+  lq_id_t [DW-1:0] lq_new;  // queue tails before each slot
+  sq_id_t [DW-1:0] sq_new;
+  lq_id_t lq_tail_n;
+  sq_id_t sq_tail_n;
   rob_id_t sd_rob;
 
   always_comb begin
@@ -207,7 +211,16 @@ module p_lsu
     end
     if (flush.valid || (cancel && sq_ps2[sd_sel] == cancel_pdst)) sd_pick = 1'b0;
   end
-  assign new1         = sq_tail[SqW-1:0] + SqW'(disp_store[0]);
+  always_comb begin
+    lq_tail_n = lq_tail;
+    sq_tail_n = sq_tail;
+    for (int i = 0; i < DW; i++) begin
+      lq_new[i] = lq_tail_n;
+      sq_new[i] = sq_tail_n;
+      lq_tail_n = lq_tail_n + lq_id_t'(disp_load[i]);
+      sq_tail_n = sq_tail_n + sq_id_t'(disp_store[i]);
+    end
+  end
   assign sd_done      = sd_valid && sq_known[sd_id] && !killed(flush, sd_rob, rob_head);
   assign sd_done_rob  = sd_rob;
   assign agu_has_data = sq_filled[agu_op.sq[SqW-1:0]] || (sd_valid && sd_id == agu_op.sq[SqW-1:0]);
@@ -216,10 +229,12 @@ module p_lsu
     sd_id   <= sd_sel;
     sd_preg <= sq_ps2[sd_sel];
     sd_rob  <= sq_rob[sd_sel];
-    if (disp_store[0]) sq_ps2[sq_tail[SqW-1:0]] <= disp_ps2[0];
-    if (disp_store[0]) sq_rob[sq_tail[SqW-1:0]] <= disp_rob[0];
-    if (disp_store[1]) sq_ps2[new1] <= disp_ps2[1];
-    if (disp_store[1]) sq_rob[new1] <= disp_rob[1];
+    for (int i = 0; i < DW; i++) begin
+      if (disp_store[i]) begin
+        sq_ps2[sq_new[i][SqW-1:0]] <= disp_ps2[i];
+        sq_rob[sq_new[i][SqW-1:0]] <= disp_rob[i];
+      end
+    end
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -232,18 +247,15 @@ module p_lsu
       if (sd_pick) sq_sent[sd_sel] <= 1'b1;
       if (sd_valid) sq_filled[sd_id] <= 1'b1;
       for (int i = 0; i < SQ_DEPTH; i++) begin
-        for (int w = 0; w < 4; w++) if (wake_valid[w] && wake_preg[w] == sq_ps2[i]) sq_ready[i] <= 1'b1;
+        for (int w = 0; w < WAKES; w++) if (wake_valid[w] && wake_preg[w] == sq_ps2[i]) sq_ready[i] <= 1'b1;
         if (cancel && cancel_pdst == sq_ps2[i]) sq_ready[i] <= 1'b0;
       end
-      if (disp_store[0]) begin
-        sq_ready[sq_tail[SqW-1:0]]  <= disp_rdy2[0];
-        sq_sent[sq_tail[SqW-1:0]]   <= 1'b0;
-        sq_filled[sq_tail[SqW-1:0]] <= 1'b0;
-      end
-      if (disp_store[1]) begin
-        sq_ready[new1]  <= disp_rdy2[1];
-        sq_sent[new1]   <= 1'b0;
-        sq_filled[new1] <= 1'b0;
+      for (int k = 0; k < DW; k++) begin
+        if (disp_store[k]) begin
+          sq_ready[sq_new[k][SqW-1:0]]  <= disp_rdy2[k];
+          sq_sent[sq_new[k][SqW-1:0]]   <= 1'b0;
+          sq_filled[sq_new[k][SqW-1:0]] <= 1'b0;
+        end
       end
     end
   end
@@ -517,11 +529,11 @@ module p_lsu
       end
       if (st_fire) st_half <= st_split && !st_half;
 
-      // New entries, at most one per slot
-      if (disp_load[0]) lq_known[lq_tail[LqW-1:0]] <= 1'b0;
-      if (disp_load[1]) lq_known[lq_tail[LqW-1:0] + LqW'(disp_load[0])] <= 1'b0;
-      if (disp_store[0]) sq_known[sq_tail[SqW-1:0]] <= 1'b0;
-      if (disp_store[1]) sq_known[new1] <= 1'b0;
+      // New entries
+      for (int k = 0; k < DW; k++) begin
+        if (disp_load[k]) lq_known[lq_new[k][LqW-1:0]] <= 1'b0;
+        if (disp_store[k]) sq_known[sq_new[k][SqW-1:0]] <= 1'b0;
+      end
 
       lq_head <= lq_head + lq_id_t'(cmt_loads);
       sq_head <= sq_head + sq_id_t'(st_last);
@@ -533,8 +545,8 @@ module p_lsu
         lq_tail <= flush_lq;
         sq_tail <= flush_sq;
       end else begin
-        lq_tail <= lq_tail + lq_id_t'(disp_load[0]) + lq_id_t'(disp_load[1]);
-        sq_tail <= sq_tail + sq_id_t'(disp_store[0]) + sq_id_t'(disp_store[1]);
+        lq_tail <= lq_tail_n;
+        sq_tail <= sq_tail_n;
       end
 
       re_valid <= ld_fire;

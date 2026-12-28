@@ -10,36 +10,36 @@ module p_rename
     input  logic             rst_n,
     input  flush_t           flush,
 
-    output logic             ok,       // resources for any two instructions
-    input  logic [1:0]       valid,    // slot 1 only together with slot 0
-    input  areg_t [1:0]      rs1,
-    input  areg_t [1:0]      rs2,
-    input  areg_t [1:0]      rs3,
-    input  areg_t [1:0]      rd,
-    input  logic [1:0]       rd_we,
-    input  logic [1:0]       ckpt,
-    input  lq_id_t [1:0]     lq_next,  // queue tails after each instruction
-    input  sq_id_t [1:0]     sq_next,
-    output preg_t [1:0]      ps1,
-    output preg_t [1:0]      ps2,
-    output preg_t [1:0]      ps3,
-    output preg_t [1:0]      pdst,
-    output preg_t [1:0]      pold,
-    output logic [1:0]       rdy1,
-    output logic [1:0]       rdy2,
-    output logic [1:0]       rdy3,
+    output logic             ok,       // resources for any DW instructions
+    input  logic [DW-1:0]    valid,    // no gaps
+    input  areg_t [DW-1:0]   rs1,
+    input  areg_t [DW-1:0]   rs2,
+    input  areg_t [DW-1:0]   rs3,
+    input  areg_t [DW-1:0]   rd,
+    input  logic [DW-1:0]    rd_we,
+    input  logic [DW-1:0]    ckpt,
+    input  lq_id_t [DW-1:0]  lq_next,  // queue tails after each instruction
+    input  sq_id_t [DW-1:0]  sq_next,
+    output preg_t [DW-1:0]   ps1,
+    output preg_t [DW-1:0]   ps2,
+    output preg_t [DW-1:0]   ps3,
+    output preg_t [DW-1:0]   pdst,
+    output preg_t [DW-1:0]   pold,
+    output logic [DW-1:0]    rdy1,
+    output logic [DW-1:0]    rdy2,
+    output logic [DW-1:0]    rdy3,
     output ck_id_t           ck,
 
-    input  logic [3:0]       wake_valid,
-    input  preg_t [3:0]      wake_preg,
+    input  logic [WAKES-1:0] wake_valid,
+    input  preg_t [WAKES-1:0] wake_preg,
     input  logic             cancel,   // this register is not ready after all
     input  preg_t            cancel_preg,
 
-    input  logic [1:0]       cmt_we,   // committing register writes
-    input  areg_t [1:0]      cmt_rd,
-    input  preg_t [1:0]      cmt_pdst,
-    input  preg_t [1:0]      cmt_pold,
-    input  logic [1:0]       cmt_ck,
+    input  logic [DW-1:0]    cmt_we,   // committing register writes
+    input  areg_t [DW-1:0]   cmt_rd,
+    input  preg_t [DW-1:0]   cmt_pdst,
+    input  preg_t [DW-1:0]   cmt_pold,
+    input  logic [DW-1:0]    cmt_ck,
 
     output lq_id_t           flush_lq,  // queue tails to restore
     output sq_id_t           flush_sq,
@@ -57,61 +57,80 @@ module p_rename
     sq_id_t  sq;
   } ckpt_t;
 
-  map_t rat, crat, crat_n, rat0, rat1;
+  map_t rat, crat, crat_n;
+  map_t [DW-1:0] rats;  // after each slot
   preg_t free_list[FREE_DEPTH];
-  fl_ptr_t fl_head, fl_chead, fl_chead_n, fl_tail, fl_head0, fl_head1;  // chead: committed
+  fl_ptr_t fl_head, fl_chead, fl_chead_n, fl_tail;  // chead: committed
+  fl_ptr_t [DW-1:0] fl_heads;
+  fl_ptr_t fl_tail_n;
+  ck_id_t ck_head_n;
+  logic [DW-1:0][FlW-1:0] free_at;
   ckpt_t ckpts[CKPTS];
   ckpt_t restore;
   ck_id_t ck_head, ck_tail;
   logic [PREGS-1:0] ready, ready_n;
-  logic [1:0] we;
+  logic [DW-1:0] we;
 
   assign we       = valid & rd_we;
-  assign fl_head0 = fl_head + fl_ptr_t'(we[0]);
-  assign fl_head1 = fl_head0 + fl_ptr_t'(we[1]);
-  assign pdst[0]  = free_list[fl_head[FlW-1:0]];
-  assign pdst[1]  = free_list[fl_head0[FlW-1:0]];
-  assign ok       = fl_ptr_t'(fl_tail - fl_head) >= fl_ptr_t'(2)
+  assign ok       = fl_ptr_t'(fl_tail - fl_head) >= fl_ptr_t'(DW)
                  && ck_id_t'(ck_tail - ck_head) < ck_id_t'(CKPTS);
   assign ck       = ck_tail;
 
+  // Every slot reads the map that already contains the destinations before it.
   always_comb begin
-    rat0 = rat;
-    if (we[0]) rat0[rd[0]] = pdst[0];
-    rat1 = rat0;
-    if (we[1]) rat1[rd[1]] = pdst[1];
+    map_t m;
+    fl_ptr_t h;
+    m = rat;
+    h = fl_head;
+    for (int i = 0; i < DW; i++) begin
+      pdst[i] = free_list[h[FlW-1:0]];
+      ps1[i]  = m[rs1[i]];
+      ps2[i]  = m[rs2[i]];
+      ps3[i]  = m[rs3[i]];
+      pold[i] = m[rd[i]];
+      if (we[i]) m[rd[i]] = pdst[i];
+      h           = h + fl_ptr_t'(we[i]);
+      rats[i]     = m;
+      fl_heads[i] = h;
+    end
   end
-
-  // Slot 1 reads the map that already contains slot 0's destination.
-  assign ps1  = {rat0[rs1[1]], rat[rs1[0]]};
-  assign ps2  = {rat0[rs2[1]], rat[rs2[0]]};
-  assign ps3  = {rat0[rs3[1]], rat[rs3[0]]};
-  assign pold = {rat0[rd[1]], rat[rd[0]]};
 
   always_comb begin
     ready_n = ready;
-    for (int i = 0; i < 4; i++) if (wake_valid[i]) ready_n[wake_preg[i]] = 1'b1;
+    for (int i = 0; i < WAKES; i++) if (wake_valid[i]) ready_n[wake_preg[i]] = 1'b1;
     if (cancel) ready_n[cancel_preg] = 1'b0;
-    for (int i = 0; i < 2; i++) begin
+    for (int i = 0; i < DW; i++) begin
       rdy1[i] = ready_n[ps1[i]];
       rdy2[i] = ready_n[ps2[i]];
       rdy3[i] = ready_n[ps3[i]];
     end
-    // Slot 0's result cannot be ready yet; its old ready bit may still be set.
-    if (we[0] && ps1[1] == pdst[0]) rdy1[1] = 1'b0;
-    if (we[0] && ps2[1] == pdst[0]) rdy2[1] = 1'b0;
-    if (we[0] && ps3[1] == pdst[0]) rdy3[1] = 1'b0;
-    if (we[0]) ready_n[pdst[0]] = 1'b0;
-    if (we[1]) ready_n[pdst[1]] = 1'b0;
+    // Results of the slots before cannot be ready yet; old ready bits may still
+    // be set.
+    for (int i = 0; i < DW; i++) begin
+      for (int j = 0; j < i; j++) begin
+        if (we[j] && ps1[i] == pdst[j]) rdy1[i] = 1'b0;
+        if (we[j] && ps2[i] == pdst[j]) rdy2[i] = 1'b0;
+        if (we[j] && ps3[i] == pdst[j]) rdy3[i] = 1'b0;
+      end
+      if (we[i]) ready_n[pdst[i]] = 1'b0;
+    end
   end
 
   // The committed map including this cycle's commits
   always_comb begin
-    crat_n = crat;
-    if (cmt_we[0]) crat_n[cmt_rd[0]] = cmt_pdst[0];
-    if (cmt_we[1]) crat_n[cmt_rd[1]] = cmt_pdst[1];
+    crat_n      = crat;
+    fl_chead_n  = fl_chead;
+    fl_tail_n   = fl_tail;
+    free_at     = '0;
+    ck_head_n   = ck_head;
+    for (int i = 0; i < DW; i++) begin
+      if (cmt_we[i]) crat_n[cmt_rd[i]] = cmt_pdst[i];
+      fl_chead_n    = fl_chead_n + fl_ptr_t'(cmt_we[i]);
+      free_at[i]    = fl_tail_n[FlW-1:0];
+      fl_tail_n     = fl_tail_n + fl_ptr_t'(cmt_we[i]);
+      ck_head_n     = ck_head_n + ck_id_t'(cmt_ck[i]);
+    end
   end
-  assign fl_chead_n = fl_chead + fl_ptr_t'(cmt_we[0]) + fl_ptr_t'(cmt_we[1]);
 
   assign restore  = ckpts[flush.ck[CkW-1:0]];
   assign flush_lq = restore.lq;
@@ -119,8 +138,8 @@ module p_rename
   assign all_free = fl_ptr_t'(fl_tail - fl_head) == fl_ptr_t'(FREE_DEPTH);
 
   always_ff @(posedge clk) begin
-    if (valid[0] && ckpt[0]) ckpts[ck_tail[CkW-1:0]] <= {rat0, fl_head0, lq_next[0], sq_next[0]};
-    if (valid[1] && ckpt[1]) ckpts[ck_tail[CkW-1:0]] <= {rat1, fl_head1, lq_next[1], sq_next[1]};
+    for (int i = 0; i < DW; i++)
+      if (valid[i] && ckpt[i]) ckpts[ck_tail[CkW-1:0]] <= {rats[i], fl_heads[i], lq_next[i], sq_next[i]};
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -141,23 +160,22 @@ module p_rename
 
       // Commit: the old mapping can never be needed again.
       crat <= crat_n;
-      if (cmt_we[0]) free_list[fl_tail[FlW-1:0]] <= cmt_pold[0];
-      if (cmt_we[1]) free_list[fl_tail[FlW-1:0] + FlW'(cmt_we[0])] <= cmt_pold[1];
-      fl_tail  <= fl_tail + fl_ptr_t'(cmt_we[0]) + fl_ptr_t'(cmt_we[1]);
+      for (int i = 0; i < DW; i++) if (cmt_we[i]) free_list[free_at[i]] <= cmt_pold[i];
+      fl_tail  <= fl_tail_n;
       fl_chead <= fl_chead_n;
-      ck_head  <= ck_head + ck_id_t'(cmt_ck[0]) + ck_id_t'(cmt_ck[1]);
+      ck_head  <= ck_head_n;
 
       if (flush.valid && flush.all) begin
         rat     <= crat_n;
         fl_head <= fl_chead_n;
-        ck_tail <= ck_head + ck_id_t'(cmt_ck[0]) + ck_id_t'(cmt_ck[1]);
+        ck_tail <= ck_head_n;
       end else if (flush.valid) begin
         rat     <= restore.rat;
         fl_head <= restore.fl_head;
         ck_tail <= flush.ck + 1'b1;
       end else begin
-        rat     <= rat1;
-        fl_head <= fl_head1;
+        rat     <= rats[DW-1];
+        fl_head <= fl_heads[DW-1];
         ck_tail <= ck_tail + ck_id_t'((valid & ckpt) != '0);
       end
     end
@@ -168,5 +186,5 @@ module p_rename
 
   assert property (@(posedge clk) disable iff (!rst_n)
                    fl_ptr_t'(fl_tail - fl_head) <= fl_ptr_t'(FREE_DEPTH));
-  assert property (@(posedge clk) disable iff (!rst_n) !(&(valid & ckpt)));
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(valid & ckpt));
 endmodule

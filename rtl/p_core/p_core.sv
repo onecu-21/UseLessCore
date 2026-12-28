@@ -1,13 +1,13 @@
-// P-core: two-wide, out of order, with physical register renaming.
+// P-core: four-wide, out of order, with physical register renaming.
 //
 //   fetch     p_fetch + instruction cache, into a buffer
 //   decode    p_decode, into the uop queue
 //   dispatch  p_rename; reserves ROB, issue queue and load/store queue entries
-//   issue     p_iq: two integer ports, one memory port
+//   issue     p_iq: three integer ports, one memory port, one floating-point port
 //   read      physical registers, with bypass from the integer ports
 //   execute   ALUs, branches and CSRs (port 0), multiply and divide (port 1),
 //             address generation (memory port), then address checks
-//   commit    in order, up to two per cycle; stores reach the cache after it
+//   commit    in order, up to four per cycle; stores reach the cache after it
 //
 // CSR instructions, trap returns, WFI and fences run alone: they wait for an
 // empty ROB and hold back everything younger until they commit. So the mode
@@ -77,16 +77,18 @@ module p_core
   train_t d_train, x_train;
 
   logic ic_req_valid, ic_req_ready, ic_req_err, ic_rsp_valid, ic_rsp_err;
-  logic [63:0] ic_req_addr, ic_rsp_rdata;
-  logic [3:0] f_push;
-  logic [1:0] ib_valid, ib_pop, uq_push, uq_valid, uq_pop;
-  finstr_t [3:0] f_data;
-  finstr_t [1:0] ib_data;
+  logic [63:0] ic_req_addr;
+  logic [FETCH_W-1:0][15:0] ic_rsp_rdata;
+  logic [FETCH_W-1:0] f_push;
+  logic [DW-1:0] ib_valid, uq_push, uq_valid;
+  logic [$clog2(DW+1)-1:0] ib_pop, uq_pop;
+  finstr_t [FETCH_W-1:0] f_data;
+  finstr_t [DW-1:0] ib_data;
   block_t f_block;
   logic f_valid, ib_room, rvc_en;
   logic [$clog2(BLKQ_DEPTH):0] blkq_count;
-  dop_t [1:0] d_data, uq_data;
-  uop_t [1:0] u;
+  dop_t [DW-1:0] d_data, uq_data;
+  uop_t [DW-1:0] u;
   logic uq_room, ic_inval;
 
   // Mispredicted branch, one cycle after it executed
@@ -192,7 +194,9 @@ module p_core
   logic ic_wr_idle, ic_m_we;
   logic [63:0] ic_m_wdata;
   logic [7:0] ic_m_wstrb;
-  rv_cache u_icache (
+  rv_cache #(
+      .WORDS(FETCH_W / 4)
+  ) u_icache (
       .clk, .rst_n, .inval(ic_inval), .wr_idle(ic_wr_idle),
       .req_valid(ic_req_valid), .req_ready(ic_req_ready), .req_we(1'b0), .req_unc(1'b0),
       .req_err(ic_req_err),
@@ -203,8 +207,8 @@ module p_core
       .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
   );
 
-  p_ibuf #(
-      .W($bits(finstr_t)), .DEPTH(IBUF_DEPTH)
+  p_fifo #(
+      .W($bits(finstr_t)), .DEPTH(IBUF_DEPTH), .IN(FETCH_W), .OUT(DW)
   ) u_ibuf (
       .clk, .rst_n, .flush(fe_redirect), .push(f_push), .push_data(f_data),
       .pop_n(ib_pop), .valid(ib_valid), .data(ib_data), .room(ib_room)
@@ -214,48 +218,48 @@ module p_core
       .clk, .rst_n,
       .flush(flush.valid), .ret_ptr, .ret_addr,
       .in_valid(ib_valid), .in(ib_data), .pop_n(ib_pop),
-      .out_room(uq_room), .push_n(uq_push), .out(d_data),
+      .out_room(uq_room), .push(uq_push), .out(d_data),
       .redirect(d_redirect), .redirect_to(d_redirect_to), .train(d_train)
   );
 
-  p_fifo2 #(
-      .W($bits(dop_t)), .DEPTH(UOPQ_DEPTH)
+  p_fifo #(
+      .W($bits(dop_t)), .DEPTH(UOPQ_DEPTH), .IN(DW), .OUT(DW)
   ) u_uopq (
-      .clk, .rst_n, .flush(flush.valid), .push_n(uq_push), .push_data(d_data),
+      .clk, .rst_n, .flush(flush.valid), .push(uq_push), .push_data(d_data),
       .pop_n(uq_pop), .valid(uq_valid), .data(uq_data), .room(uq_room)
   );
 
   // ---------------------------------------------------------------- dispatch
-  logic [1:0] is_exc, is_sys, is_int, is_mem, is_fp, has_ck, go, rd_we;
+  logic [DW-1:0] is_exc, is_sys, is_int, is_mem, is_fp, has_ck, go, rd_we;
   logic fs_off;
   logic [2:0] frm;
   logic irq_go, sys_bad, wfi_wait, resync;
-  logic go0, res_ok, sys_ok, sys_busy, rn_ok, iqi_room, iqm_room, iqf_room, ls_room, sq_empty, dc_wr_idle;
-  logic [1:0] is_load, is_store;
-  preg_t [1:0] ps1, ps2, ps3, pdst, pold;
-  logic [1:0] rdy1, rdy2, rdy3;
+  logic res_ok, sys_ok, sys_busy, rn_ok, iqi_room, iqm_room, iqf_room, ls_room, sq_empty, dc_wr_idle;
+  logic [DW-1:0] is_load, is_store;
+  preg_t [DW-1:0] ps1, ps2, ps3, pdst, pold;
+  logic [DW-1:0] rdy1, rdy2, rdy3;
   ck_id_t ck;
-  rob_id_t [1:0] rob_id;
+  rob_id_t [DW-1:0] rob_id;
   lq_id_t lq_tail, flush_lq;
   sq_id_t sq_tail, flush_sq;
-  lq_id_t [1:0] lq_id, lq_next;
-  sq_id_t [1:0] sq_id, sq_next;
-  logic [3:0] wake_valid;
+  lq_id_t [DW-1:0] lq_id, lq_next;
+  sq_id_t [DW-1:0] sq_id, sq_next;
+  logic [WAKES-1:0] wake_valid;
   logic ld_cancel;
   preg_t ld_cancel_preg;
-  preg_t [3:0] wake_preg;
+  preg_t [WAKES-1:0] wake_preg;
 
   // A WFI that already sleeps completes first, so that the interrupt returns
   // to the instruction after it.
   assign irq_go = irq_valid && !wfi_wait;
   always_comb begin
-    for (int i = 0; i < 2; i++) u[i] = uq_data[i].u;
+    for (int i = 0; i < DW; i++) u[i] = uq_data[i].u;
     if (irq_go) begin
       u[0].dec       = '0;
       u[0].fetch_err = 1'b0;
     end
     // Without floating-point state, or with a reserved rounding mode in frm
-    for (int i = 0; i < 2; i++) begin
+    for (int i = 0; i < DW; i++) begin
       if (u[i].dec.fp_any && (fs_off || (u[i].dec.fp_dyn && frm > 3'd4))) begin
         u[i].dec         = '0;
         u[i].dec.illegal = 1'b1;
@@ -273,7 +277,7 @@ module p_core
                 || (u[0].dec.csr && (u[0].instr[31:20] == CSR_SATP || u[0].instr[31:20] == CSR_MISA || u[0].instr[31:27] == 5'h07));
 
   always_comb begin
-    for (int i = 0; i < 2; i++) begin
+    for (int i = 0; i < DW; i++) begin
       is_exc[i]   = u[i].fetch_err || u[i].dec.illegal || u[i].dec.ecall || u[i].dec.ebreak
                  || (i == 0 && (irq_go || sys_bad));
       is_sys[i]   = u[i].dec.csr || u[i].dec.mret || u[i].dec.sret || u[i].dec.wfi
@@ -290,46 +294,70 @@ module p_core
   end
 
   assign rob_count = rob_tail - rob_head;
-  assign res_ok = rob_count <= rob_id_t'(ROB_DEPTH - 2) && rn_ok && iqi_room && iqm_room
+  assign res_ok = rob_count <= rob_id_t'(ROB_DEPTH - DW) && rn_ok && iqi_room && iqm_room
                && iqf_room && ls_room;
   // Trap returns wait for the stores too: one of them may clear the interrupt.
   assign sys_ok = rob_count == '0
                && ((sq_empty && dc_wr_idle)
                    || !(u[0].dec.fence_i || u[0].dec.sfence || u[0].dec.mret || u[0].dec.sret))
                && (!u[0].dec.wfi || wfi_wake || sys_bad);
-  assign go0    = uq_valid[0] && res_ok && !flush.valid && !sys_busy && (!is_sys[0] || sys_ok);
-  assign go     = {go0 && uq_valid[1] && is_sys == '0 && has_ck != 2'b11 && !irq_go, go0};
-  assign uq_pop = 2'(go[0]) + 2'(go[1]);
+  // In order, with at most two memory accesses and one checkpoint. System
+  // instructions go alone.
+  always_comb begin
+    logic stop;
+    logic [1:0] mems;
+    logic branch;
+    stop    = !res_ok || flush.valid || sys_busy || (is_sys[0] && !sys_ok);
+    mems    = '0;
+    branch  = 1'b0;
+    uq_pop  = '0;
+    lq_next = '0;
+    sq_next = '0;
+    for (int i = 0; i < DW; i++) begin
+      if (i > 0 && (is_sys[0] || is_sys[i] || irq_go || (has_ck[i] && branch) || (is_mem[i] && mems == 2'd2))) stop = 1'b1;
+      if (!uq_valid[i]) stop = 1'b1;
+      if (is_mem[i] && mems != 2'd2) mems = mems + 2'd1;
+      branch = branch || has_ck[i];
+      go[i]  = !stop;
+      if (go[i]) uq_pop = ($clog2(DW + 1))'(i + 1);
 
-  assign rob_id  = {rob_id_t'(rob_tail + 1'b1), rob_tail};
-  assign lq_id   = {lq_id_t'(lq_tail + lq_id_t'(is_load[0])), lq_tail};
-  assign sq_id   = {sq_id_t'(sq_tail + sq_id_t'(is_store[0])), sq_tail};
-  assign lq_next = {lq_id_t'(lq_id[1] + lq_id_t'(is_load[1])), lq_id[1]};
-  assign sq_next = {sq_id_t'(sq_id[1] + sq_id_t'(is_store[1])), sq_id[1]};
+      rob_id[i]  = rob_tail + rob_id_t'(i);
+      lq_id[i]   = i == 0 ? lq_tail : lq_next[(i+DW-1)%DW];
+      sq_id[i]   = i == 0 ? sq_tail : sq_next[(i+DW-1)%DW];
+      lq_next[i] = lq_id[i] + lq_id_t'(is_load[i]);
+      sq_next[i] = sq_id[i] + sq_id_t'(is_store[i]);
+    end
+  end
 
-  logic [1:0] c_valid, c_we, c_ck;
-  areg_t [1:0] c_rd;
-  preg_t [1:0] c_pdst, c_pold;
-  rob_ent_t [1:0] c_ent;
+  logic [DW-1:0] c_valid, c_we, c_ck;
+  areg_t [DW-1:0] c_rd;
+  preg_t [DW-1:0] c_pdst, c_pold;
+  rob_ent_t [DW-1:0] c_ent;
+  areg_t [DW-1:0] a_rs1, a_rs2, a_rs3, a_rd;
+  always_comb begin
+    for (int i = 0; i < DW; i++) begin
+      a_rs1[i] = {u[i].dec.rs1_f, u[i].instr[19:15]};
+      a_rs2[i] = {u[i].dec.rs2_f, u[i].instr[24:20]};
+      a_rs3[i] = {1'b1, u[i].instr[31:27]};
+      a_rd[i]  = {u[i].dec.rd_f, u[i].instr[11:7]};
+    end
+  end
   logic rn_all_free;
 
   p_rename u_rename (
       .clk, .rst_n, .flush, .ok(rn_ok), .valid(go),
-      .rs1({u[1].dec.rs1_f, u[1].instr[19:15], u[0].dec.rs1_f, u[0].instr[19:15]}),
-      .rs2({u[1].dec.rs2_f, u[1].instr[24:20], u[0].dec.rs2_f, u[0].instr[24:20]}),
-      .rs3({1'b1, u[1].instr[31:27], 1'b1, u[0].instr[31:27]}),
-      .rd({u[1].dec.rd_f, u[1].instr[11:7], u[0].dec.rd_f, u[0].instr[11:7]}), .rd_we, .ckpt(has_ck), .lq_next, .sq_next,
+      .rs1(a_rs1), .rs2(a_rs2), .rs3(a_rs3), .rd(a_rd), .rd_we, .ckpt(has_ck), .lq_next, .sq_next,
       .ps1, .ps2, .ps3, .pdst, .pold, .rdy1, .rdy2, .rdy3, .ck, .wake_valid, .wake_preg, .cancel(ld_cancel), .cancel_preg(ld_cancel_preg),
       .cmt_we(c_we), .cmt_rd(c_rd), .cmt_pdst(c_pdst), .cmt_pold(c_pold), .cmt_ck(c_ck),
       .flush_lq, .flush_sq, .all_free(rn_all_free)
   );
 
-  iq_tag_t [1:0] q_tag;
-  int_op_t [1:0] q_int;
-  mem_op_t [1:0] q_mem;
-  fp_op_t [1:0] q_fp;
+  iq_tag_t [DW-1:0] q_tag;
+  int_op_t [DW-1:0] q_int;
+  mem_op_t [DW-1:0] q_mem;
+  fp_op_t [DW-1:0] q_fp;
   always_comb begin
-    for (int i = 0; i < 2; i++) begin
+    for (int i = 0; i < DW; i++) begin
       q_tag[i].rob        = rob_id[i];
       q_tag[i].ps1        = ps1[i];
       q_tag[i].ps2        = is_mem[i] ? '0 : ps2[i];  // the store queue fetches store data
@@ -359,15 +387,17 @@ module p_core
   end
 
   // ------------------------------------------------------------------- issue
-  logic [1:0] ii_valid, im_valid;
-  iq_tag_t [1:0] ii_tag, im_tag;
-  int_op_t [1:0] ii_op;
-  mem_op_t [1:0] im_op;
+  logic [IPORTS-1:0] ii_valid;
+  logic im_valid;
+  iq_tag_t [IPORTS-1:0] ii_tag;
+  iq_tag_t im_tag;
+  int_op_t [IPORTS-1:0] ii_op;
+  mem_op_t im_op;
   logic md_next_valid, div_busy, div_unit_busy;
   preg_t md_next_pdst;
 
   p_iq #(
-      .DEPTH(IQ_INT), .PW($bits(int_op_t)), .DUAL(1'b1)
+      .DEPTH(IQ_INT), .PW($bits(int_op_t)), .PORTS(IPORTS)
   ) u_iq_int (
       .clk, .rst_n, .flush, .rob_head, .room(iqi_room),
       .port1_booked(md_next_valid), .div_busy, .hold(1'b0),
@@ -375,7 +405,7 @@ module p_core
       .iss_valid(ii_valid), .iss_tag(ii_tag), .iss_payload(ii_op)
   );
   p_iq #(
-      .DEPTH(IQ_MEM), .PW($bits(mem_op_t)), .DUAL(1'b0)
+      .DEPTH(IQ_MEM), .PW($bits(mem_op_t)), .PORTS(1)
   ) u_iq_mem (
       .clk, .rst_n, .flush, .rob_head, .room(iqm_room),
       .port1_booked(1'b0), .div_busy(1'b0), .hold(m_hold),
@@ -383,12 +413,12 @@ module p_core
       .iss_valid(im_valid), .iss_tag(im_tag), .iss_payload(im_op)
   );
 
-  logic [1:0] if_valid;
-  iq_tag_t [1:0] if_tag;
-  fp_op_t [1:0] if_op;
+  logic if_valid;
+  iq_tag_t if_tag;
+  fp_op_t if_op;
   logic fdiv_busy, fdiv_unit_busy;
   p_iq #(
-      .DEPTH(IQ_FP), .PW($bits(fp_op_t)), .DUAL(1'b0)
+      .DEPTH(IQ_FP), .PW($bits(fp_op_t)), .PORTS(1)
   ) u_iq_fp (
       .clk, .rst_n, .flush, .rob_head, .room(iqf_room),
       .port1_booked(1'b0), .div_busy(fdiv_busy), .hold(1'b0),
@@ -404,23 +434,31 @@ module p_core
   preg_t ld_next_pdst;
   assign wake_valid[0] = ii_valid[0] && ii_tag[0].rd_we;
   assign wake_valid[1] = md_next_valid || (ii_valid[1] && ii_tag[1].rd_we && !ii_tag[1].late);
-  assign wake_valid[2] = ld_next_we;
+  for (genvar p = 2; p < IPORTS; p++) begin : g_wake
+    assign wake_valid[p] = ii_valid[p] && ii_tag[p].rd_we;
+    assign wake_preg[p]  = ii_tag[p].pdst;
+  end
+  assign wake_valid[IPORTS] = ld_next_we;
   assign wake_preg[0]  = ii_tag[0].pdst;
   assign wake_preg[1]  = md_next_valid ? md_next_pdst : ii_tag[1].pdst;
-  assign wake_preg[2]  = ld_next_pdst;
+  assign wake_preg[IPORTS]  = ld_next_pdst;
 
   // ----------------------------------------------------------- register read
-  // Ports 0 and 1 are the integer ports, port 2 is the memory port.
+  // The integer ports come first, port MP is the memory port.
+  localparam int unsigned MP = IPORTS;
   logic [63:0] prf[PREGS];
-  logic [2:0] r_valid, x_valid, x_live;
-  iq_tag_t [2:0] r_tag, x_tag;
-  int_op_t [1:0] r_int, x_int;
+  logic [MP:0] r_valid, x_valid, x_live;
+  iq_tag_t [MP:0] r_tag, x_tag;
+  int_op_t [MP-1:0] r_int, x_int;
   mem_op_t r_mem, x_mem;
-  logic [2:0][63:0] r_a, r_b, x_a;
-  logic [1:0][63:0] x_b;
+  logic [MP:0][63:0] r_a, r_b, x_a;
+  logic [MP-1:0][63:0] x_b;
   preg_t sd_preg;
-  preg_t [2:0] r_ps2;  // the memory port reads store data here, for the store queue
-  assign r_ps2 = {sd_preg, r_tag[1].ps2, r_tag[0].ps2};
+  preg_t [MP:0] r_ps2;  // the memory port reads store data here, for the store queue
+  always_comb begin
+    for (int p = 0; p < MP; p++) r_ps2[p] = r_tag[p].ps2;
+    r_ps2[MP] = sd_preg;
+  end
 
   // Result of the floating-point port, maybe for an integer register
   logic fp_valid;
@@ -438,15 +476,15 @@ module p_core
   logic md_valid;
   iq_tag_t md_tag;
   logic [63:0] md_data;
-  logic [1:0] e_valid, e_live;
-  iq_tag_t [1:0] e_tag;
-  logic [1:0][63:0] e_res;
+  logic [MP-1:0] e_valid, e_live;
+  iq_tag_t [MP-1:0] e_tag;
+  logic [MP-1:0][63:0] e_res;
 
   always_comb begin
-    for (int p = 0; p < 3; p++) begin
+    for (int p = 0; p <= MP; p++) begin
       r_a[p] = r_tag[p].ps1 == '0 ? '0 : prf[r_tag[p].ps1];
       r_b[p] = r_ps2[p] == '0 ? '0 : prf[r_ps2[p]];
-      for (int e = 0; e < 2; e++) begin
+      for (int e = 0; e < MP; e++) begin
         if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == r_tag[p].ps1) r_a[p] = e_res[e];
         if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == r_ps2[p]) r_b[p] = e_res[e];
       end
@@ -462,33 +500,33 @@ module p_core
       r_valid <= '0;
       x_valid <= '0;
     end else begin
-      r_valid <= {im_valid[0], ii_valid};
-      for (int p = 0; p < 3; p++)
+      r_valid <= {im_valid, ii_valid};
+      for (int p = 0; p <= MP; p++)
         x_valid[p] <= r_valid[p] && !killed(flush, r_tag[p].rob, rob_head);
       if (m_hold) begin
-        r_valid[2] <= r_valid[2] && !killed(flush, r_tag[2].rob, rob_head);
-        x_valid[2] <= x_live[2];
+        r_valid[MP] <= r_valid[MP] && !killed(flush, r_tag[MP].rob, rob_head);
+        x_valid[MP] <= x_live[MP];
       end
     end
   end
   always_ff @(posedge clk) begin
-    r_tag[1:0] <= ii_tag;
-    r_int      <= ii_op;
-    x_tag[1:0] <= r_tag[1:0];
-    x_int      <= r_int;
-    x_a[1:0]   <= r_a[1:0];
-    x_b        <= r_b[1:0];
+    r_tag[MP-1:0] <= ii_tag;
+    r_int         <= ii_op;
+    x_tag[MP-1:0] <= r_tag[MP-1:0];
+    x_int         <= r_int;
+    x_a[MP-1:0]   <= r_a[MP-1:0];
+    x_b           <= r_b[MP-1:0];
     if (!m_hold) begin
-      r_tag[2] <= im_tag[0];
-      r_mem    <= im_op[0];
-      x_tag[2] <= r_tag[2];
-      x_mem    <= r_mem;
-      x_a[2]   <= r_a[2];
+      r_tag[MP] <= im_tag;
+      r_mem     <= im_op;
+      x_tag[MP] <= r_tag[MP];
+      x_mem     <= r_mem;
+      x_a[MP]   <= r_a[MP];
     end
   end
 
   always_comb begin
-    for (int p = 0; p < 3; p++) x_live[p] = x_valid[p] && !killed(flush, x_tag[p].rob, rob_head);
+    for (int p = 0; p <= MP; p++) x_live[p] = x_valid[p] && !killed(flush, x_tag[p].rob, rob_head);
   end
 
   // ---------------------------------------------------------- floating point
@@ -502,7 +540,7 @@ module p_core
   always_comb begin
     for (int s = 0; s < 3; s++) begin
       rf_src[s] = rf_ps[s] == '0 ? '0 : prf[rf_ps[s]];
-      for (int e = 0; e < 2; e++)
+      for (int e = 0; e < MP; e++)
         if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == rf_ps[s]) rf_src[s] = e_res[e];
       if (fp_valid && fp_tag.rd_we && fp_tag.pdst == rf_ps[s]) rf_src[s] = fp_data;
       if (wb_valid && wb_we && wb_pdst == rf_ps[s]) rf_src[s] = wb_data;
@@ -513,13 +551,13 @@ module p_core
       rf_valid <= 1'b0;
       xf_valid <= 1'b0;
     end else begin
-      rf_valid <= if_valid[0];
+      rf_valid <= if_valid;
       xf_valid <= rf_valid && !killed(flush, rf_tag.rob, rob_head);
     end
   end
   always_ff @(posedge clk) begin
-    rf_tag <= if_tag[0];
-    rf_op  <= if_op[0];
+    rf_tag <= if_tag;
+    rf_op  <= if_op;
     xf_tag <= rf_tag;
     xf_op  <= rf_op;
     xf_src <= rf_src;
@@ -528,15 +566,15 @@ module p_core
   p_fpu u_fpu (
       .clk, .rst_n, .flush, .rob_head, .valid(xf_valid), .tag(xf_tag), .op(xf_op),
       .a(xf_src[0]), .b(xf_src[1]), .c(xf_src[2]), .div_busy(fdiv_unit_busy),
-      .next_valid(wake_valid[3]), .next_pdst(wake_preg[3]),
+      .next_valid(wake_valid[IPORTS+1]), .next_pdst(wake_preg[IPORTS+1]),
       .res_valid(fp_valid), .res_tag(fp_tag), .res_data(fp_data), .res_flags(fp_flags)
   );
   assign fdiv_busy = fdiv_unit_busy || (rf_valid && rf_tag.div) || (xf_valid && xf_tag.div);
   assign fp_live   = fp_valid && !killed(flush, fp_tag.rob, rob_head);
 
   // --------------------------------------------------------- integer execute
-  logic [1:0][63:0] x_alu;
-  for (genvar p = 0; p < 2; p++) begin : g_alu
+  logic [MP-1:0][63:0] x_alu;
+  for (genvar p = 0; p < MP; p++) begin : g_alu
     logic [63:0] opa, opb;
     always_comb begin
       case (x_int[p].u.dec.opa_sel)
@@ -553,7 +591,7 @@ module p_core
   // What the predictor needs to know again after a branch, by checkpoint
   binfo_t ck_bp[CKPTS];
   always_ff @(posedge clk) begin
-    for (int i = 0; i < 2; i++) if (go[i] && has_ck[i]) ck_bp[ck[$clog2(CKPTS)-1:0]] <= uq_data[i].bp;
+    for (int i = 0; i < DW; i++) if (go[i] && has_ck[i]) ck_bp[ck[$clog2(CKPTS)-1:0]] <= uq_data[i].bp;
   end
 
   uop_t b;  // instruction in port 0
@@ -585,8 +623,8 @@ module p_core
   assign csr_no_write = b.instr[13] && b.instr[19:15] == 5'd0;
 
   always_comb begin
-    e_valid = x_valid[1:0];
-    e_tag   = x_tag[1:0];
+    e_valid = x_valid[MP-1:0];
+    e_tag   = x_tag[MP-1:0];
     e_res   = x_alu;
     if (b.dec.jal || b.dec.jalr) e_res[0] = link;
     if (b.dec.csr) e_res[0] = csr_rdata;
@@ -596,7 +634,7 @@ module p_core
       e_tag[1]   = md_tag;
       e_res[1]   = md_data;
     end
-    for (int p = 0; p < 2; p++) e_live[p] = e_valid[p] && !killed(flush, e_tag[p].rob, rob_head);
+    for (int p = 0; p < MP; p++) e_live[p] = e_valid[p] && !killed(flush, e_tag[p].rob, rob_head);
   end
 
   p_muldiv u_muldiv (
@@ -651,7 +689,7 @@ module p_core
   logic [11:6] m_end;
   logic [55:12] m_ppn;
   logic m_split, m_odd, m_bad_amo, m_io, m_hit, m_perm, m_wf_hit, m_pf, m_af, m_pmp_ok, m_fault;
-  logic [1:0] cmt_loads, cmt_stores;
+  logic [$clog2(DW+1)-1:0] cmt_loads, cmt_stores;
   logic dc_req_valid, dc_req_ready, dc_req_we, dc_req_unc, dc_rsp_kill, dc_rsp_hit, dc_rsp_wait;
   logic [2:0] dc_rsp_id;
   logic [4:0] dc_fill;
@@ -664,7 +702,7 @@ module p_core
       m_second <= 1'b0;
       m_new    <= 1'b0;
     end else begin
-      m_valid  <= m_hold ? m_live : x_live[2];
+      m_valid  <= m_hold ? m_live : x_live[MP];
       m_new    <= !m_hold;
       m_second <= m_hold && (m_second || m_known);
     end
@@ -672,7 +710,7 @@ module p_core
   always_ff @(posedge clk) begin
     if (!m_hold) begin
       m_op   <= x_mem;
-      m_tag  <= x_tag[2];
+      m_tag  <= x_tag[MP];
       m_addr <= m_sum;
       m_va   <= m_sum;
     end else if (m_known && !m_second) m_va <= {m_addr[63:12] + 1'b1, 12'b0};
@@ -682,7 +720,7 @@ module p_core
       m_bad_pf <= m_pf;
     end
   end
-  assign m_sum  = x_a[2] + {{52{x_mem.imm[11]}}, x_mem.imm};
+  assign m_sum  = x_a[MP] + {{52{x_mem.imm[11]}}, x_mem.imm};
   assign m_live = m_valid && !killed(flush, m_tag.rob, rob_head);
 
   always_comb begin
@@ -735,7 +773,7 @@ module p_core
       .clk, .rst_n, .flush, .flush_lq, .flush_sq, .rob_head,
       .room(ls_room), .lq_tail, .sq_tail, .disp_load(go & is_load), .disp_store(go & is_store),
       .disp_ps2(ps2), .disp_rdy2(rdy2), .disp_rob(rob_id), .wake_valid, .wake_preg,
-      .sd_preg, .sd_data(r_b[2]), .sd_done, .sd_done_rob,
+      .sd_preg, .sd_data(r_b[MP]), .sd_done, .sd_done_rob,
       .agu_try(m_valid && m_new && m_op.load), .agu_valid(m_go), .agu_op(m_op), .agu_fault(m_fault), .agu_io(m_io),
       .agu_addr({m_second ? m_first : m_pa[63:12], m_addr[11:0]}),
       .agu_word2(m_second ? m_pa[63:3] : m_pa[63:3] + 61'd1),
@@ -763,7 +801,7 @@ module p_core
   );
 
   always_ff @(posedge clk) begin
-    for (int p = 0; p < 2; p++) if (e_live[p] && e_tag[p].rd_we) prf[e_tag[p].pdst] <= e_res[p];
+    for (int p = 0; p < MP; p++) if (e_live[p] && e_tag[p].rd_we) prf[e_tag[p].pdst] <= e_res[p];
     if (wb_valid && wb_we) prf[wb_pdst] <= wb_data;
     if (fp_live && fp_tag.rd_we) prf[fp_tag.pdst] <= fp_data;
     if (fp_live) rob_flags[fp_tag.rob[RobW-1:0]] <= fp_flags;
@@ -792,7 +830,7 @@ module p_core
       if (cand[i].valid && (!exc_n.valid || younger(exc_n.rob, cand[i].rob, rob_head)))
         exc_n = cand[i];
     // Exceptions known at dispatch are younger than anything in flight.
-    for (int i = 0; i < 2; i++) begin
+    for (int i = 0; i < DW; i++) begin
       if (go[i] && is_exc[i] && !exc_n.valid) begin
         exc_n.valid = 1'b1;
         exc_n.rob   = rob_id[i];
@@ -819,13 +857,14 @@ module p_core
   fflags_t rob_flags[ROB_DEPTH];
   fflags_t c_flags;
   logic c_fs_dirty;
-  rob_ent_t [1:0] rob_new;
-  rob_id_t head1;
+  logic [$clog2(DW+1)-1:0] c_num;  // instructions that commit
+  rob_ent_t [DW-1:0] rob_new;
+  rob_id_t [DW-1:0] c_rob;
   logic trap, commit_flush, cf_valid, instret_written;
   logic [63:0] trap_vector, mepc, sepc, cf_pc;
 
   always_comb begin
-    for (int i = 0; i < 2; i++) begin
+    for (int i = 0; i < DW; i++) begin
       rob_new[i].pc      = u[i].pc;
       rob_new[i].instr   = u[i].instr;
       rob_new[i].rvc     = u[i].rvc;
@@ -845,34 +884,46 @@ module p_core
     end
   end
 
-  assign head1    = rob_head + 1'b1;
-  assign c_ent[0] = rob[rob_head[RobW-1:0]];
-  assign c_ent[1] = rob[head1[RobW-1:0]];
+  always_comb begin
+    for (int i = 0; i < DW; i++) begin
+      c_rob[i] = rob_head + rob_id_t'(i);
+      c_ent[i] = rob[c_rob[i][RobW-1:0]];
+    end
+  end
 
   always_comb begin
-    logic ready0;
+    logic ready0, more;
     ready0     = rob_count != '0 && done[rob_head[RobW-1:0]] && !cf_valid;
     trap       = ready0 && exc.valid && exc.rob == rob_head;
     c_valid[0] = ready0 && !trap;
-    // Slot 1 may be on the wrong path of a branch that was just resolved.
-    c_valid[1] = c_valid[0] && rob_count > rob_id_t'(1) && done[head1[RobW-1:0]]
-              && !(exc.valid && exc.rob == head1)
-              && !(br.valid && younger(head1, br.rob, rob_head));
-    for (int i = 0; i < 2; i++) begin
+    // The others may be on the wrong path of a branch that was just resolved.
+    more = ready0 && !trap;
+    for (int i = 1; i < DW; i++) begin
+      more = more && rob_count > rob_id_t'(i) && done[c_rob[i][RobW-1:0]]
+          && !(exc.valid && exc.rob == c_rob[i])
+          && !(br.valid && younger(c_rob[i], br.rob, rob_head));
+      c_valid[i] = more;
+    end
+    c_flags    = '0;
+    c_fs_dirty = 1'b0;
+    cmt_loads  = '0;
+    cmt_stores = '0;
+    c_num      = '0;
+    for (int i = 0; i < DW; i++) begin
       c_we[i]   = c_valid[i] && c_ent[i].rd_we;
       c_ck[i]   = c_valid[i] && c_ent[i].ck;
       c_rd[i]   = {c_ent[i].rd_f, c_ent[i].instr[11:7]};
       c_pdst[i] = c_ent[i].pdst;
       c_pold[i] = c_ent[i].pold;
+      if (c_valid[i]) begin
+        if (c_ent[i].fp) c_flags = c_flags | rob_flags[c_rob[i][RobW-1:0]];
+        // Instructions that may raise a flag count as changing fflags.
+        if (c_ent[i].fp || c_ent[i].rd_f) c_fs_dirty = 1'b1;
+        if (c_ent[i].load) cmt_loads = cmt_loads + 1'b1;
+        if (c_ent[i].store) cmt_stores = cmt_stores + 1'b1;
+        c_num = ($clog2(DW + 1))'(i + 1);
+      end
     end
-    c_flags    = '0;
-    if (c_valid[0] && c_ent[0].fp) c_flags = rob_flags[rob_head[RobW-1:0]];
-    if (c_valid[1] && c_ent[1].fp) c_flags = c_flags | rob_flags[head1[RobW-1:0]];
-    // Instructions that may raise a flag count as changing fflags.
-    c_fs_dirty = (c_valid[0] && (c_ent[0].fp || c_ent[0].rd_f))
-              || (c_valid[1] && (c_ent[1].fp || c_ent[1].rd_f));
-    cmt_loads  = 2'(c_valid[0] && c_ent[0].load) + 2'(c_valid[1] && c_ent[1].load);
-    cmt_stores = 2'(c_valid[0] && c_ent[0].store) + 2'(c_valid[1] && c_ent[1].store);
   end
 
   assign ic_inval     = c_valid[0] && c_ent[0].fence_i;
@@ -900,7 +951,7 @@ module p_core
   end
 
   always_ff @(posedge clk) begin
-    for (int i = 0; i < 2; i++) if (go[i]) rob[rob_id[i][RobW-1:0]] <= rob_new[i];
+    for (int i = 0; i < DW; i++) if (go[i]) rob[rob_id[i][RobW-1:0]] <= rob_new[i];
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -914,17 +965,17 @@ module p_core
       instret_written <= 1'b0;
     end else begin
       exc      <= exc_n;
-      rob_head <= rob_head + rob_id_t'(c_valid[0]) + rob_id_t'(c_valid[1]);
+      rob_head <= rob_head + rob_id_t'(c_num);
       if (flush.all) rob_tail <= rob_head;
       else if (flush.valid) rob_tail <= br.rob + 1'b1;
-      else rob_tail <= rob_tail + rob_id_t'(go[0]) + rob_id_t'(go[1]);
+      else rob_tail <= rob_tail + rob_id_t'(uq_pop);
 
-      for (int p = 0; p < 2; p++) if (e_live[p]) done[e_tag[p].rob[RobW-1:0]] <= 1'b1;
+      for (int p = 0; p < MP; p++) if (e_live[p]) done[e_tag[p].rob[RobW-1:0]] <= 1'b1;
       if (m_go && (m_fault || (!m_op.load && m_has_data))) done[m_tag.rob[RobW-1:0]] <= 1'b1;
       if (sd_done) done[sd_done_rob[RobW-1:0]] <= 1'b1;
       if (wb_valid) done[wb_rob[RobW-1:0]] <= 1'b1;
       if (fp_live) done[fp_tag.rob[RobW-1:0]] <= 1'b1;
-      for (int i = 0; i < 2; i++)
+      for (int i = 0; i < DW; i++)
         if (go[i]) done[rob_id[i][RobW-1:0]] <= is_exc[i] || !(is_int[i] || is_mem[i] || is_fp[i]);
 
       wfi_wait <= uq_valid[0] && uq_data[0].u.dec.wfi && rob_count == '0 && !sys_bad
@@ -947,7 +998,7 @@ module p_core
       .csr_no_write, .csr_pc1(b.pc[1]), .csr_wdata, .csr_rdata, .csr_illegal,
       .trap_valid(trap), .trap_intr(exc.intr), .trap_cause(exc.cause), .trap_pc(c_ent[0].pc), .trap_tval(exc.tval),
       .mret(c_valid[0] && c_ent[0].mret), .sret(c_valid[0] && c_ent[0].sret),
-      .retire(instret_written ? 2'd0 : 2'(c_valid[0]) + 2'(c_valid[1])),
+      .retire(instret_written ? 3'd0 : 3'(c_num)),
       .fflags_set(c_flags), .fs_dirty(c_fs_dirty), .fs_off, .frm,
       .trap_vector, .mepc, .sepc,
       .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
@@ -956,9 +1007,8 @@ module p_core
   );
 
   logic unused;
-  assign unused = &{1'b0, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, im_valid, im_tag, im_op,
-                    if_valid, if_tag, if_op, fp_tag, rf_tag,
-                    x_int, x_tag, x_live[1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob, m_tag, sd_done_rob};
+  assign unused = &{1'b0, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, fp_tag, rf_tag,
+                    x_int, x_tag, x_live[MP-1:1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob, m_tag, sd_done_rob};
 
   // A booked port 1 slot is never used by another instruction.
   assert property (@(posedge clk) disable iff (!rst_n) md_valid |-> !x_valid[1] || x_tag[1].late);

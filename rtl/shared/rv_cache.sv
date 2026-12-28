@@ -9,7 +9,8 @@
 module rv_cache #(
     parameter int unsigned SETS     = 64,
     parameter int unsigned WAYS     = 8,
-    parameter int unsigned WB_DEPTH = 4   // write buffer entries, power of two
+    parameter int unsigned WB_DEPTH = 4,  // write buffer entries, power of two
+    parameter int unsigned WORDS    = 1   // words (8 bytes) in a response, power of two
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -21,11 +22,11 @@ module rv_cache #(
     input  logic        req_we,
     input  logic        req_unc,  // uncached read, for device registers
     input  logic        req_err,  // answer with an error, without any access
-    input  logic [63:0] req_addr,  // 8-byte aligned
+    input  logic [63:0] req_addr,  // aligned to the size of a response, writes to 8 bytes
     input  logic [63:0] req_wdata,
     input  logic [ 7:0] req_wstrb,
     output logic        rsp_valid,
-    output logic [63:0] rsp_rdata,
+    output logic [WORDS-1:0][63:0] rsp_rdata,
     output logic        rsp_err,
 
     output logic        m_req_valid,
@@ -41,6 +42,7 @@ module rv_cache #(
   localparam int unsigned WayW = $clog2(WAYS);
   localparam int unsigned TagW = 64 - 6 - SetW;
   localparam int unsigned WbW = $clog2(WB_DEPTH);
+  localparam int unsigned RowW = $clog2(SETS * 8 / WORDS);  // rows in a data RAM
 
   typedef enum logic [2:0] {RUN, DRAIN, REFILL, REPLAY, UNCACHED} state_e;
   state_e state;
@@ -55,7 +57,7 @@ module rv_cache #(
   logic [WAYS-1:0] line_valid[SETS];
   logic [WAYS-1:0] hit_way, victim, victim_n, fill_we;
   logic [WAYS-1:0][TagW-1:0] tag_q;
-  logic [WAYS-1:0][63:0] data_q;
+  logic [WAYS-1:0][WORDS-1:0][63:0] data_q;
   logic [WayW-1:0] rr;
   logic [3:0] sent, got;
   logic stale;  // invalidated while refilling
@@ -94,15 +96,21 @@ module rv_cache #(
       .we(last_beat ? victim : '0), .waddr(s1_set), .wdata({WAYS{s1_addr[63-:TagW]}})
   );
 
+  logic [SetW+2:0] w_word;  // the word that is written
+  assign w_word = {s1_set, state == REFILL ? got[2:0] : s1_addr[5:3]};
   for (genvar w = 0; w < WAYS; w++) begin : g_way
-    logic [7:0] we;
-    assign we = fill_we[w] ? 8'hff : (wb_push && hit_way[w] ? s1_wstrb : 8'h00);
+    logic [WORDS-1:0][7:0] we;
+    always_comb begin
+      we = '0;
+      for (int k = 0; k < WORDS; k++)
+        if (WORDS == 1 || k == int'(w_word) % WORDS) we[k] = fill_we[w] ? 8'hff : (wb_push && hit_way[w] ? s1_wstrb : 8'h00);
+    end
     rv_ram #(
-        .DEPTH(SETS * 8), .WIDTH(64), .WE_W(8)
+        .DEPTH(SETS * 8 / WORDS), .WIDTH(64 * WORDS), .WE_W(8 * WORDS)
     ) u_data (
-        .clk, .re(ram_re), .raddr(ram_raddr[3+:SetW+3]), .rdata(data_q[w]),
-        .we, .waddr({s1_set, state == REFILL ? got[2:0] : s1_addr[5:3]}),
-        .wdata(state == REFILL ? m_rsp_rdata : s1_wdata)
+        .clk, .re(ram_re), .raddr(ram_raddr[5+SetW-:RowW]), .rdata(data_q[w]),
+        .we, .waddr(w_word[SetW+2-:RowW]),
+        .wdata({WORDS{state == REFILL ? m_rsp_rdata : s1_wdata}})
     );
     assign hit_way[w] = line_valid[s1_set][w] && tag_q[w] == s1_addr[63-:TagW];
   end
@@ -110,7 +118,7 @@ module rv_cache #(
   always_comb begin
     rsp_rdata = '0;
     for (int w = 0; w < WAYS; w++) if (hit_way[w]) rsp_rdata |= data_q[w];
-    if (s1_unc) rsp_rdata = unc_data;
+    if (s1_unc) rsp_rdata = {WORDS{unc_data}};
   end
   assign rsp_valid = state == RUN && s1_valid && !s1_we && s1_done;
   assign rsp_err   = s1_err;
