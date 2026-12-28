@@ -78,8 +78,10 @@ module p_core
 
   logic ic_req_valid, ic_req_ready, ic_req_err, ic_rsp_valid, ic_rsp_err;
   logic [63:0] ic_req_addr, ic_rsp_rdata;
-  logic [1:0] f_push, ib_valid, ib_pop, uq_push, uq_valid, uq_pop;
-  finstr_t [1:0] f_data, ib_data;
+  logic [3:0] f_push;
+  logic [1:0] ib_valid, ib_pop, uq_push, uq_valid, uq_pop;
+  finstr_t [3:0] f_data;
+  finstr_t [1:0] ib_data;
   block_t f_block;
   logic f_valid, ib_room, rvc_en;
   logic [$clog2(BLKQ_DEPTH):0] blkq_count;
@@ -184,7 +186,7 @@ module p_core
 
   p_align u_align (
       .clk, .rst_n, .flush(fe_redirect), .rvc_en, .in_valid(f_valid), .in(f_block),
-      .count(blkq_count), .out_room(ib_room), .push_n(f_push), .out(f_data)
+      .count(blkq_count), .out_room(ib_room), .push(f_push), .out(f_data)
   );
 
   logic ic_wr_idle, ic_m_we;
@@ -201,10 +203,10 @@ module p_core
       .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
   );
 
-  p_fifo2 #(
+  p_ibuf #(
       .W($bits(finstr_t)), .DEPTH(IBUF_DEPTH)
   ) u_ibuf (
-      .clk, .rst_n, .flush(fe_redirect), .push_n(f_push), .push_data(f_data),
+      .clk, .rst_n, .flush(fe_redirect), .push(f_push), .push_data(f_data),
       .pop_n(ib_pop), .valid(ib_valid), .data(ib_data), .room(ib_room)
   );
 

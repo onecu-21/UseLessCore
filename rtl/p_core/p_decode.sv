@@ -40,10 +40,6 @@ module p_decode
 
     always_comb begin
       d[i] = raw[i];
-      if (in[i].bad) begin
-        d[i]         = '0;
-        d[i].illegal = 1'b1;
-      end
       if (in[i].err || in[i].refetch) d[i] = '0;
       seq[i]    = in[i].pc + (in[i].rvc ? 64'd2 : 64'd4);
       direct[i] = in[i].pc + d[i].imm;

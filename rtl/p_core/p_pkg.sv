@@ -16,7 +16,7 @@ package p_pkg;
   localparam int unsigned IQ_MEM     = 16;
   localparam int unsigned IQ_FP      = 16;
   localparam int unsigned BLKQ_DEPTH = 8;   // fetched blocks that are not cut yet
-  localparam int unsigned IBUF_DEPTH = 8;
+  localparam int unsigned IBUF_DEPTH = 16;
   localparam int unsigned UOPQ_DEPTH = 8;
   localparam int unsigned RAS_DEPTH  = 16;
   localparam int unsigned BTB_SETS   = 256;  // of two
@@ -119,7 +119,6 @@ package p_pkg;
     logic [31:0] instr;       // expanded, except if it is illegal
     logic        rvc;         // was compressed
     logic [15:0] raw;         // the compressed instruction
-    logic        bad;         // compressed and illegal
     logic        refetch;     // not an instruction: fetch again from here
     logic        err;
     logic        err_second;  // the error is in the second half
