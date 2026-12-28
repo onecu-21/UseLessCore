@@ -3,7 +3,7 @@
 // The branch target buffer (BTB) knows up to BTB_WAYS taken jumps of a block.
 // A jump belongs to the block that holds its last parcel (2 bytes), and `slot`
 // is that parcel. Directions come from a small TAGE predictor: a table of
-// two-bit counters, and three tagged tables that are indexed with more and
+// two-bit counters, and TAGE_N tagged tables that are indexed with more and
 // more branch history. The hit with the longest history decides.
 //
 // Everything that training needs travels with the instruction, so the tables
@@ -116,11 +116,11 @@ module p_bpred
     alloc_ok = 1'b0;
     for (int i = 0; i < TAGE_N; i++) begin
       t_wctr[i] = t_ctr;
-      if (t_cond && t_dir.has_tag && t_dir.prov == 2'(i)) begin
+      if (t_cond && t_dir.has_tag && t_dir.prov == tage_t'(i)) begin
         t_we[i]   = 1'b1;
         t_uwe[i]  = t_dir.alt != t_pred;
         t_unew[i] = t_pred == train.taken;
-      end else if (t_cond && t_pred != train.taken && (!t_dir.has_tag || 2'(i) > t_dir.prov)
+      end else if (t_cond && t_pred != train.taken && (!t_dir.has_tag || tage_t'(i) > t_dir.prov)
                    && !alloc_ok && !train.bp.useful[i]) begin
         alloc_ok  = 1'b1;
         t_we[i]   = 1'b1;
@@ -129,7 +129,7 @@ module p_bpred
       end
     end
     if (t_cond && t_pred != train.taken && !alloc_ok)
-      for (int i = 0; i < TAGE_N; i++) if (!t_dir.has_tag || 2'(i) > t_dir.prov) t_uwe[i] = 1'b1;
+      for (int i = 0; i < TAGE_N; i++) if (!t_dir.has_tag || tage_t'(i) > t_dir.prov) t_uwe[i] = 1'b1;
   end
 
   for (genvar i = 0; i < TAGE_N; i++) begin : g_tage
@@ -172,14 +172,14 @@ module p_bpred
       way[w].kind       = btb_q[w].kind;
       way[w].slot       = btb_q[w].slot;
       way[w].dir.has_tag = 1'b0;
-      way[w].dir.prov   = 2'd0;
+      way[w].dir.prov   = '0;
       way[w].dir.ctr    = {1'b0, bim_q[btb_q[w].slot]};
       way[w].dir.alt    = 1'b0;
       for (int i = 0; i < TAGE_N; i++) begin
         if (tag_q[i] == (tag_now[i] ^ TAGE_TAG'(btb_q[w].slot))) begin
           way[w].dir.alt    = dir_taken(way[w].dir);
           way[w].dir.has_tag = 1'b1;
-          way[w].dir.prov   = 2'(i);
+          way[w].dir.prov   = tage_t'(i);
           way[w].dir.ctr    = ctr_q[i];
         end
       end

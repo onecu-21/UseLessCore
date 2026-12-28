@@ -26,12 +26,12 @@ package p_pkg;
   localparam int unsigned BTB_SETS   = 256;
   localparam int unsigned BTB_WAYS   = 4;    // known jumps in a block
   localparam int unsigned BIM_DEPTH  = 256;  // blocks with a counter for each parcel
-  localparam int unsigned TAGE_N     = 3;
+  localparam int unsigned TAGE_N     = 5;   // each with twice the history of the one before
   localparam int unsigned TAGE_DEPTH = 512;
   localparam int unsigned TAGE_TAG   = 8;
   localparam int unsigned ITLB_DEPTH = 16;
   localparam int unsigned DTLB_DEPTH = 32;
-  localparam int unsigned GHR_W      = 40;  // branch history
+  localparam int unsigned GHR_W      = 64;  // branch history
 
   typedef logic [$clog2(ROB_DEPTH):0]    rob_id_t;
   typedef logic [$clog2(LQ_DEPTH):0]     lq_id_t;
@@ -48,10 +48,12 @@ package p_pkg;
 
   typedef enum logic [1:0] {BR_COND, BR_JUMP, BR_CALL, BR_RET} br_kind_e;
 
+  typedef logic [$clog2(TAGE_N)-1:0] tage_t;
+
   // Direction prediction and where it came from
   typedef struct packed {
     logic       has_tag; // from tagged table `prov`, else from the plain counters
-    logic [1:0] prov;
+    tage_t      prov;
     logic [2:0] ctr;     // signed if has_tag, else two bits unsigned
     logic       alt;     // what the next best table says
   } dir_t;

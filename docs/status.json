@@ -29,6 +29,7 @@
     {"id": "P10", "core": "P-core", "what": "클록: 가장 긴 경로 줄이기", "state": "done"},
     {"id": "P11", "core": "P-core", "what": "명령 공급 넓히기, BOOM과 비교", "state": "done"},
     {"id": "P12", "core": "P-core", "what": "4-wide로 넓히기", "state": "done"},
-    {"id": "P13", "core": "P-core", "what": "클록: 4-wide로 길어진 경로 줄이기", "state": "done"}
+    {"id": "P13", "core": "P-core", "what": "클록: 4-wide로 길어진 경로 줄이기", "state": "done"},
+    {"id": "P14", "core": "P-core", "what": "분기 방향 예측 표 5개", "state": "done"}
   ]
 }

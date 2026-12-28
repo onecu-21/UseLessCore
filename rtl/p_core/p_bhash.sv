@@ -11,7 +11,7 @@ module p_bhash
     output logic [TAGE_TAG-1:0]           tag
 );
   localparam int unsigned IdxW = $clog2(TAGE_DEPTH);
-  localparam int unsigned Len = TABLE == 0 ? 5 : TABLE == 1 ? 14 : GHR_W;
+  localparam int unsigned Len = GHR_W >> (TAGE_N - 1 - TABLE);
   always_comb begin
     idx = block[BLK+:IdxW] ^ block[BLK+IdxW+:IdxW];
     tag = block[BLK+2+TABLE+:TAGE_TAG] ^ {block[BLK+:TAGE_TAG-2], 2'b00};
