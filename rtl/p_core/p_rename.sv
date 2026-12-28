@@ -12,26 +12,29 @@ module p_rename
 
     output logic             ok,       // resources for any two instructions
     input  logic [1:0]       valid,    // slot 1 only together with slot 0
-    input  logic [1:0][4:0]  rs1,
-    input  logic [1:0][4:0]  rs2,
-    input  logic [1:0][4:0]  rd,
+    input  areg_t [1:0]      rs1,
+    input  areg_t [1:0]      rs2,
+    input  areg_t [1:0]      rs3,
+    input  areg_t [1:0]      rd,
     input  logic [1:0]       rd_we,
     input  logic [1:0]       ckpt,
     input  lq_id_t [1:0]     lq_next,  // queue tails after each instruction
     input  sq_id_t [1:0]     sq_next,
     output preg_t [1:0]      ps1,
     output preg_t [1:0]      ps2,
+    output preg_t [1:0]      ps3,
     output preg_t [1:0]      pdst,
     output preg_t [1:0]      pold,
     output logic [1:0]       rdy1,
     output logic [1:0]       rdy2,
+    output logic [1:0]       rdy3,
     output ck_id_t           ck,
 
-    input  logic [2:0]       wake_valid,
-    input  preg_t [2:0]      wake_preg,
+    input  logic [3:0]       wake_valid,
+    input  preg_t [3:0]      wake_preg,
 
     input  logic [1:0]       cmt_we,   // committing register writes
-    input  logic [1:0][4:0]  cmt_rd,
+    input  areg_t [1:0]      cmt_rd,
     input  preg_t [1:0]      cmt_pdst,
     input  preg_t [1:0]      cmt_pold,
     input  logic [1:0]       cmt_ck,
@@ -40,7 +43,7 @@ module p_rename
     output sq_id_t           flush_sq,
     output logic             all_free   // no renamed register is in flight
 );
-  typedef preg_t [31:0] map_t;
+  typedef preg_t [AREGS-1:0] map_t;
   typedef logic [$clog2(FREE_DEPTH):0] fl_ptr_t;
   localparam int unsigned FlW = $clog2(FREE_DEPTH);
   localparam int unsigned CkW = $clog2(CKPTS);
@@ -80,18 +83,21 @@ module p_rename
   // Slot 1 reads the map that already contains slot 0's destination.
   assign ps1  = {rat0[rs1[1]], rat[rs1[0]]};
   assign ps2  = {rat0[rs2[1]], rat[rs2[0]]};
+  assign ps3  = {rat0[rs3[1]], rat[rs3[0]]};
   assign pold = {rat0[rd[1]], rat[rd[0]]};
 
   always_comb begin
     ready_n = ready;
-    for (int i = 0; i < 3; i++) if (wake_valid[i]) ready_n[wake_preg[i]] = 1'b1;
+    for (int i = 0; i < 4; i++) if (wake_valid[i]) ready_n[wake_preg[i]] = 1'b1;
     for (int i = 0; i < 2; i++) begin
       rdy1[i] = ready_n[ps1[i]];
       rdy2[i] = ready_n[ps2[i]];
+      rdy3[i] = ready_n[ps3[i]];
     end
     // Slot 0's result cannot be ready yet; its old ready bit may still be set.
     if (we[0] && ps1[1] == pdst[0]) rdy1[1] = 1'b0;
     if (we[0] && ps2[1] == pdst[0]) rdy2[1] = 1'b0;
+    if (we[0] && ps3[1] == pdst[0]) rdy3[1] = 1'b0;
     if (we[0]) ready_n[pdst[0]] = 1'b0;
     if (we[1]) ready_n[pdst[1]] = 1'b0;
   end
@@ -116,11 +122,11 @@ module p_rename
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      for (int i = 0; i < 32; i++) begin
+      for (int i = 0; i < AREGS; i++) begin
         rat[i]  <= preg_t'(i);
         crat[i] <= preg_t'(i);
       end
-      for (int i = 0; i < FREE_DEPTH; i++) free_list[i] <= preg_t'(32 + i);
+      for (int i = 0; i < FREE_DEPTH; i++) free_list[i] <= preg_t'(AREGS + i);
       fl_head  <= '0;
       fl_chead <= '0;
       fl_tail  <= fl_ptr_t'(FREE_DEPTH);

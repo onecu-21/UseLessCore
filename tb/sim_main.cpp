@@ -3,8 +3,8 @@
 // usage: Vtb_top <program.elf> [+max-cycles=N] [other plusargs]
 //
 // Loads the ELF into tb_top.u_mem and runs until the program writes a nonzero
-// value to its `tohost` symbol. Exit status: 0 pass, 1 test failed,
-// 2 timeout, 3 bad program or usage.
+// value to its `tohost` symbol; values that print a character do not count.
+// Exit status: 0 pass, 1 test failed, 2 timeout, 3 bad program or usage.
 #include <elf.h>
 
 #include <cstdint>
@@ -113,6 +113,10 @@ int main(int argc, char** argv) {
     top->eval();
     ctx->timeInc(1);
     if (!done) continue;
+    if (value >> 48 == 0x0101) {  // console output, in the format of Spike's host interface
+      std::putchar(static_cast<int>(value & 0xff));
+      continue;
+    }
     top->final();
     if (value == 1) {
       std::printf("PASS after %llu cycles\n", static_cast<unsigned long long>(cycle));

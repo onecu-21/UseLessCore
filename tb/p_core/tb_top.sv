@@ -107,9 +107,9 @@ module tb_top #(
     for (int i = 0; i < 2; i++) begin
       if (trace_fd != 0 && u_core.c_valid[i]) begin
         if (u_core.c_we[i])
-          $fwrite(trace_fd, "%h %s%h %0d %h\n", u_core.c_ent[i].pc,
+          $fwrite(trace_fd, "%h %s%h %s%0d %h\n", u_core.c_ent[i].pc,
                   u_core.c_ent[i].rvc ? "c" : "", u_core.c_ent[i].instr,
-                  u_core.c_rd[i], u_core.prf[u_core.c_pdst[i]]);
+                  u_core.c_ent[i].rd_f ? "f" : "x", u_core.c_rd[i][4:0], u_core.prf[u_core.c_pdst[i]]);
         else
           $fwrite(trace_fd, "%h %s%h\n", u_core.c_ent[i].pc, u_core.c_ent[i].rvc ? "c" : "",
                   u_core.c_ent[i].instr);

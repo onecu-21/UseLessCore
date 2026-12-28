@@ -23,8 +23,8 @@ module p_iq
     input  iq_tag_t [1:0]      enq_tag,
     input  logic [1:0][PW-1:0] enq_payload,
 
-    input  logic [2:0]         wake_valid,
-    input  preg_t [2:0]        wake_preg,
+    input  logic [3:0]         wake_valid,
+    input  preg_t [3:0]        wake_preg,
 
     output logic [1:0]         iss_valid,
     output iq_tag_t [1:0]      iss_tag,
@@ -35,8 +35,9 @@ module p_iq
   iq_tag_t tag[DEPTH];
   logic [PW-1:0] payload[DEPTH];
 
-  function automatic logic woken(input preg_t p, input logic [2:0] v, input preg_t [2:0] w);
-    return (v[0] && w[0] == p) || (v[1] && w[1] == p) || (v[2] && w[2] == p);
+  function automatic logic woken(input preg_t p, input logic [3:0] v, input preg_t [3:0] w);
+    return (v[0] && w[0] == p) || (v[1] && w[1] == p) || (v[2] && w[2] == p)
+        || (v[3] && w[3] == p);
   endfunction
 
   // One-hot oldest member of a set
@@ -49,7 +50,7 @@ module p_iq
   endfunction
 
   always_comb begin
-    for (int i = 0; i < DEPTH; i++) req[i] = valid[i] && tag[i].rdy1 && tag[i].rdy2;
+    for (int i = 0; i < DEPTH; i++) req[i] = valid[i] && tag[i].rdy1 && tag[i].rdy2 && tag[i].rdy3;
     if (flush.valid || hold) req = '0;
     req1 = req;
     for (int i = 0; i < DEPTH; i++) begin
@@ -59,7 +60,7 @@ module p_iq
     // With a single candidate port 0 stays idle, which is harmless.
     pick1 = oldest(req1, older);
     req0  = req & ~pick1;
-    for (int i = 0; i < DEPTH; i++) if (tag[i].late) req0[i] = 1'b0;
+    for (int i = 0; i < DEPTH; i++) if (tag[i].late || (!DUAL && tag[i].div && div_busy)) req0[i] = 1'b0;
     pick0 = oldest(req0, older);
   end
 
@@ -111,6 +112,7 @@ module p_iq
     for (int i = 0; i < DEPTH; i++) begin
       if (woken(tag[i].ps1, wake_valid, wake_preg)) tag[i].rdy1 <= 1'b1;
       if (woken(tag[i].ps2, wake_valid, wake_preg)) tag[i].rdy2 <= 1'b1;
+      if (woken(tag[i].ps3, wake_valid, wake_preg)) tag[i].rdy3 <= 1'b1;
       if (enq0[i]) begin
         tag[i]     <= enq_tag[0];
         payload[i] <= enq_payload[0];

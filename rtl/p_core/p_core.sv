@@ -17,6 +17,7 @@
 // like an exception when that instruction would commit.
 module p_core
   import rv_pkg::*;
+  import rv_fp_pkg::fflags_t;
   import p_pkg::*;
 #(
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
@@ -231,20 +232,22 @@ module p_core
   );
 
   // ---------------------------------------------------------------- dispatch
-  logic [1:0] is_exc, is_sys, is_int, is_mem, has_ck, go, rd_we;
+  logic [1:0] is_exc, is_sys, is_int, is_mem, is_fp, has_ck, go, rd_we;
+  logic fs_off;
+  logic [2:0] frm;
   logic irq_go, sys_bad, wfi_wait, resync;
-  logic go0, res_ok, sys_ok, sys_busy, rn_ok, iqi_room, iqm_room, ls_room, sq_empty, dc_wr_idle;
+  logic go0, res_ok, sys_ok, sys_busy, rn_ok, iqi_room, iqm_room, iqf_room, ls_room, sq_empty, dc_wr_idle;
   logic [1:0] is_load, is_store;
-  preg_t [1:0] ps1, ps2, pdst, pold;
-  logic [1:0] rdy1, rdy2;
+  preg_t [1:0] ps1, ps2, ps3, pdst, pold;
+  logic [1:0] rdy1, rdy2, rdy3;
   ck_id_t ck;
   rob_id_t [1:0] rob_id;
   lq_id_t lq_tail, flush_lq;
   sq_id_t sq_tail, flush_sq;
   lq_id_t [1:0] lq_id, lq_next;
   sq_id_t [1:0] sq_id, sq_next;
-  logic [2:0] wake_valid;
-  preg_t [2:0] wake_preg;
+  logic [3:0] wake_valid;
+  preg_t [3:0] wake_preg;
 
   // A WFI that already sleeps completes first, so that the interrupt returns
   // to the instruction after it.
@@ -254,6 +257,13 @@ module p_core
     if (irq_go) begin
       u[0].dec       = '0;
       u[0].fetch_err = 1'b0;
+    end
+    // Without floating-point state, or with a reserved rounding mode in frm
+    for (int i = 0; i < 2; i++) begin
+      if (u[i].dec.fp_any && (fs_off || (u[i].dec.fp_dyn && frm > 3'd4))) begin
+        u[i].dec         = '0;
+        u[i].dec.illegal = 1'b1;
+      end
     end
   end
 
@@ -275,15 +285,17 @@ module p_core
       is_load[i]  = u[i].dec.load;
       is_store[i] = u[i].dec.store;
       is_mem[i]   = is_load[i] || is_store[i];
+      is_fp[i]    = u[i].dec.fp;
       has_ck[i]   = u[i].dec.branch || u[i].dec.jalr;
       rd_we[i]    = u[i].dec.rd_we;
       // The rest (FENCE, WFI, writes to x0) has nothing to execute.
-      is_int[i]   = !is_mem[i] && (rd_we[i] || has_ck[i] || u[i].dec.jal || u[i].dec.csr);
+      is_int[i]   = !is_mem[i] && !is_fp[i] && (rd_we[i] || has_ck[i] || u[i].dec.jal || u[i].dec.csr);
     end
   end
 
   assign rob_count = rob_tail - rob_head;
-  assign res_ok = rob_count <= rob_id_t'(ROB_DEPTH - 2) && rn_ok && iqi_room && iqm_room && ls_room;
+  assign res_ok = rob_count <= rob_id_t'(ROB_DEPTH - 2) && rn_ok && iqi_room && iqm_room
+               && iqf_room && ls_room;
   // Trap returns wait for the stores too: one of them may clear the interrupt.
   assign sys_ok = rob_count == '0
                && ((sq_empty && dc_wr_idle)
@@ -300,16 +312,18 @@ module p_core
   assign sq_next = {sq_id_t'(sq_id[1] + sq_id_t'(is_store[1])), sq_id[1]};
 
   logic [1:0] c_valid, c_we, c_ck;
-  logic [1:0][4:0] c_rd;
+  areg_t [1:0] c_rd;
   preg_t [1:0] c_pdst, c_pold;
   rob_ent_t [1:0] c_ent;
   logic rn_all_free;
 
   p_rename u_rename (
       .clk, .rst_n, .flush, .ok(rn_ok), .valid(go),
-      .rs1({u[1].instr[19:15], u[0].instr[19:15]}), .rs2({u[1].instr[24:20], u[0].instr[24:20]}),
-      .rd({u[1].instr[11:7], u[0].instr[11:7]}), .rd_we, .ckpt(has_ck), .lq_next, .sq_next,
-      .ps1, .ps2, .pdst, .pold, .rdy1, .rdy2, .ck, .wake_valid, .wake_preg,
+      .rs1({u[1].dec.rs1_f, u[1].instr[19:15], u[0].dec.rs1_f, u[0].instr[19:15]}),
+      .rs2({u[1].dec.rs2_f, u[1].instr[24:20], u[0].dec.rs2_f, u[0].instr[24:20]}),
+      .rs3({1'b1, u[1].instr[31:27], 1'b1, u[0].instr[31:27]}),
+      .rd({u[1].dec.rd_f, u[1].instr[11:7], u[0].dec.rd_f, u[0].instr[11:7]}), .rd_we, .ckpt(has_ck), .lq_next, .sq_next,
+      .ps1, .ps2, .ps3, .pdst, .pold, .rdy1, .rdy2, .rdy3, .ck, .wake_valid, .wake_preg,
       .cmt_we(c_we), .cmt_rd(c_rd), .cmt_pdst(c_pdst), .cmt_pold(c_pold), .cmt_ck(c_ck),
       .flush_lq, .flush_sq, .all_free(rn_all_free)
   );
@@ -317,24 +331,30 @@ module p_core
   iq_tag_t [1:0] q_tag;
   int_op_t [1:0] q_int;
   mem_op_t [1:0] q_mem;
+  fp_op_t [1:0] q_fp;
   always_comb begin
     for (int i = 0; i < 2; i++) begin
       q_tag[i].rob        = rob_id[i];
       q_tag[i].ps1        = ps1[i];
       q_tag[i].ps2        = ps2[i];
+      q_tag[i].ps3        = ps3[i];
+      q_tag[i].rdy3       = rdy3[i] || !u[i].dec.use_rs3;
       q_tag[i].rdy1       = rdy1[i] || !u[i].dec.use_rs1;
       q_tag[i].rdy2       = rdy2[i] || !u[i].dec.use_rs2;
       q_tag[i].pdst       = pdst[i];
       q_tag[i].rd_we      = rd_we[i];
       q_tag[i].port0_only = has_ck[i] || u[i].dec.jal || u[i].dec.csr;
       q_tag[i].late       = u[i].dec.mul || u[i].dec.div;
-      q_tag[i].div        = u[i].dec.div;
+      q_tag[i].div        = u[i].dec.div || u[i].dec.fp_div;
       q_int[i].ck         = ck;
       q_int[i].u          = u[i];
       q_mem[i].imm        = u[i].dec.imm[11:0];
       q_mem[i].funct3     = u[i].instr[14:12];
       q_mem[i].load       = is_load[i];
       q_mem[i].store      = is_store[i];
+      q_fp[i].instr       = u[i].instr;
+      q_fp[i].rm          = u[i].dec.fp_dyn ? frm : u[i].instr[14:12];
+      q_mem[i].fp         = u[i].dec.rd_f;
       q_mem[i].atomic     = u[i].dec.atomic;
       q_mem[i].funct5     = u[i].instr[31:27];
       q_mem[i].lq         = lq_id[i];
@@ -367,6 +387,19 @@ module p_core
       .iss_valid(im_valid), .iss_tag(im_tag), .iss_payload(im_op)
   );
 
+  logic [1:0] if_valid;
+  iq_tag_t [1:0] if_tag;
+  fp_op_t [1:0] if_op;
+  logic fdiv_busy, fdiv_unit_busy;
+  p_iq #(
+      .DEPTH(IQ_FP), .PW($bits(fp_op_t)), .DUAL(1'b0)
+  ) u_iq_fp (
+      .clk, .rst_n, .flush, .rob_head, .room(iqf_room),
+      .port1_booked(1'b0), .div_busy(fdiv_busy), .hold(1'b0),
+      .enq_valid(go & is_fp), .enq_tag(q_tag), .enq_payload(q_fp), .wake_valid, .wake_preg,
+      .iss_valid(if_valid), .iss_tag(if_tag), .iss_payload(if_op)
+  );
+
   // Integer results arrive two cycles after issue, just in time for the bypass,
   // so dependents wake up as soon as the producer issues. Multiply and divide
   // results wake them two cycles ahead, in the port 1 slot they booked.
@@ -388,6 +421,12 @@ module p_core
   mem_op_t r_mem, x_mem;
   logic [2:0][63:0] r_a, r_b, x_a, x_b;
 
+  // Result of the floating-point port, maybe for an integer register
+  logic fp_valid;
+  iq_tag_t fp_tag;
+  logic [63:0] fp_data;
+  fflags_t fp_flags;
+
   // Results of the integer ports; port 1 also delivers multiplies and divides
   logic md_valid;
   iq_tag_t md_tag;
@@ -404,6 +443,8 @@ module p_core
         if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == r_tag[p].ps1) r_a[p] = e_res[e];
         if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == r_tag[p].ps2) r_b[p] = e_res[e];
       end
+      if (fp_valid && fp_tag.rd_we && fp_tag.pdst == r_tag[p].ps1) r_a[p] = fp_data;
+      if (fp_valid && fp_tag.rd_we && fp_tag.pdst == r_tag[p].ps2) r_b[p] = fp_data;
     end
   end
 
@@ -441,6 +482,48 @@ module p_core
   always_comb begin
     for (int p = 0; p < 3; p++) x_live[p] = x_valid[p] && !killed(flush, x_tag[p].rob, rob_head);
   end
+
+  // ---------------------------------------------------------- floating point
+  logic rf_valid, xf_valid, fp_live;
+  iq_tag_t rf_tag, xf_tag;
+  fp_op_t rf_op, xf_op;
+  logic [2:0][63:0] rf_src, xf_src;
+  preg_t [2:0] rf_ps;
+
+  assign rf_ps = {rf_tag.ps3, rf_tag.ps2, rf_tag.ps1};
+  always_comb begin
+    for (int s = 0; s < 3; s++) begin
+      rf_src[s] = rf_ps[s] == '0 ? '0 : prf[rf_ps[s]];
+      for (int e = 0; e < 2; e++)
+        if (e_valid[e] && e_tag[e].rd_we && e_tag[e].pdst == rf_ps[s]) rf_src[s] = e_res[e];
+      if (fp_valid && fp_tag.rd_we && fp_tag.pdst == rf_ps[s]) rf_src[s] = fp_data;
+    end
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      rf_valid <= 1'b0;
+      xf_valid <= 1'b0;
+    end else begin
+      rf_valid <= if_valid[0];
+      xf_valid <= rf_valid && !killed(flush, rf_tag.rob, rob_head);
+    end
+  end
+  always_ff @(posedge clk) begin
+    rf_tag <= if_tag[0];
+    rf_op  <= if_op[0];
+    xf_tag <= rf_tag;
+    xf_op  <= rf_op;
+    xf_src <= rf_src;
+  end
+
+  p_fpu u_fpu (
+      .clk, .rst_n, .flush, .rob_head, .valid(xf_valid), .tag(xf_tag), .op(xf_op),
+      .a(xf_src[0]), .b(xf_src[1]), .c(xf_src[2]), .div_busy(fdiv_unit_busy),
+      .next_valid(wake_valid[3]), .next_pdst(wake_preg[3]),
+      .res_valid(fp_valid), .res_tag(fp_tag), .res_data(fp_data), .res_flags(fp_flags)
+  );
+  assign fdiv_busy = fdiv_unit_busy || (rf_valid && rf_tag.div) || (xf_valid && xf_tag.div);
+  assign fp_live   = fp_valid && !killed(flush, fp_tag.rob, rob_head);
 
   // --------------------------------------------------------- integer execute
   logic [1:0][63:0] x_alu;
@@ -641,6 +724,8 @@ module p_core
   always_ff @(posedge clk) begin
     for (int p = 0; p < 2; p++) if (e_live[p] && e_tag[p].rd_we) prf[e_tag[p].pdst] <= e_res[p];
     if (wb_valid && wb_we) prf[wb_pdst] <= wb_data;
+    if (fp_live && fp_tag.rd_we) prf[fp_tag.pdst] <= fp_data;
+    if (fp_live) rob_flags[fp_tag.rob[RobW-1:0]] <= fp_flags;
   end
 
   // -------------------------------------------------------------- exceptions
@@ -677,7 +762,7 @@ module p_core
           exc_n.tval  = u[i].pc + (u[i].err_second ? 64'd2 : 64'd0);
         end else if (u[i].dec.illegal || (i == 0 && sys_bad)) begin
           exc_n.cause = CAUSE_ILLEGAL;
-          exc_n.tval  = {32'b0, u[i].instr};
+          exc_n.tval  = u[i].rvc ? {48'b0, u[i].raw} : {32'b0, u[i].instr};
         end else if (u[i].dec.ebreak) begin
           exc_n.cause = CAUSE_BREAKPOINT;
           exc_n.tval  = u[i].pc;
@@ -689,6 +774,9 @@ module p_core
   // ------------------------------------------------------- reorder buffer
   rob_ent_t rob[ROB_DEPTH];
   logic [ROB_DEPTH-1:0] done;
+  fflags_t rob_flags[ROB_DEPTH];
+  fflags_t c_flags;
+  logic c_fs_dirty;
   rob_ent_t [1:0] rob_new;
   rob_id_t head1;
   logic trap, commit_flush, instret_written;
@@ -700,6 +788,9 @@ module p_core
       rob_new[i].instr   = u[i].instr;
       rob_new[i].rvc     = u[i].rvc;
       rob_new[i].rd_we   = rd_we[i];
+      rob_new[i].rd_f    = u[i].dec.rd_f;
+      // FCLASS and FMV to an integer register have no flags.
+      rob_new[i].fp      = is_fp[i] && !(u[i].instr[4] && u[i].instr[31:27] == 5'b11100);
       rob_new[i].pdst    = pdst[i];
       rob_new[i].pold    = pold[i];
       rob_new[i].ck      = has_ck[i];
@@ -728,10 +819,16 @@ module p_core
     for (int i = 0; i < 2; i++) begin
       c_we[i]   = c_valid[i] && c_ent[i].rd_we;
       c_ck[i]   = c_valid[i] && c_ent[i].ck;
-      c_rd[i]   = c_ent[i].instr[11:7];
+      c_rd[i]   = {c_ent[i].rd_f, c_ent[i].instr[11:7]};
       c_pdst[i] = c_ent[i].pdst;
       c_pold[i] = c_ent[i].pold;
     end
+    c_flags    = '0;
+    if (c_valid[0] && c_ent[0].fp) c_flags = rob_flags[rob_head[RobW-1:0]];
+    if (c_valid[1] && c_ent[1].fp) c_flags = c_flags | rob_flags[head1[RobW-1:0]];
+    // Instructions that may raise a flag count as changing fflags.
+    c_fs_dirty = (c_valid[0] && (c_ent[0].fp || c_ent[0].rd_f))
+              || (c_valid[1] && (c_ent[1].fp || c_ent[1].rd_f));
     cmt_loads  = 2'(c_valid[0] && c_ent[0].load) + 2'(c_valid[1] && c_ent[1].load);
     cmt_stores = 2'(c_valid[0] && c_ent[0].store) + 2'(c_valid[1] && c_ent[1].store);
   end
@@ -774,8 +871,9 @@ module p_core
       for (int p = 0; p < 2; p++) if (e_live[p]) done[e_tag[p].rob[RobW-1:0]] <= 1'b1;
       if (m_go && (!m_op.load || m_fault)) done[m_tag.rob[RobW-1:0]] <= 1'b1;
       if (wb_valid) done[wb_rob[RobW-1:0]] <= 1'b1;
+      if (fp_live) done[fp_tag.rob[RobW-1:0]] <= 1'b1;
       for (int i = 0; i < 2; i++)
-        if (go[i]) done[rob_id[i][RobW-1:0]] <= is_exc[i] || !(is_int[i] || is_mem[i]);
+        if (go[i]) done[rob_id[i][RobW-1:0]] <= is_exc[i] || !(is_int[i] || is_mem[i] || is_fp[i]);
 
       wfi_wait <= uq_valid[0] && uq_data[0].dec.wfi && rob_count == '0 && !sys_bad
                && !wfi_wake && !sys_busy && !flush.valid;
@@ -798,6 +896,7 @@ module p_core
       .trap_valid(trap), .trap_intr(exc.intr), .trap_cause(exc.cause), .trap_pc(c_ent[0].pc), .trap_tval(exc.tval),
       .mret(c_valid[0] && c_ent[0].mret), .sret(c_valid[0] && c_ent[0].sret),
       .retire(instret_written ? 2'd0 : 2'(c_valid[0]) + 2'(c_valid[1])),
+      .fflags_set(c_flags), .fs_dirty(c_fs_dirty), .fs_off, .frm,
       .trap_vector, .mepc, .sepc,
       .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
       .irq_valid, .irq_cause, .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr,
@@ -806,6 +905,7 @@ module p_core
 
   logic unused;
   assign unused = &{1'b0, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, im_valid, im_tag, im_op,
+                    if_valid, if_tag, if_op, fp_tag, rf_tag,
                     dc_rsp_err, x_int, x_tag, x_live[1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob, m_tag};
 
   // A booked port 1 slot is never used by another instruction.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Print a random test program for a machine-mode core with RV64IM, and
-with A and C if MARCH has them. The same arguments give the same program.
+with A, C, F and D if MARCH has them. The same arguments give the same program.
 
 PRIV is "m" for machine mode only, "su" for a core that also has S and U mode,
 Sv39 and PMP, or "irq" for programs that allow external interrupts at any time: their
@@ -24,6 +24,17 @@ RI = "addi slti sltiu xori ori andi addiw".split()
 MD = "mul mulh mulhsu mulhu mulw div divu rem remu divw divuw remw remuw".split()
 # Operands where multiply and divide have special cases
 EDGES = [0, 1, 2, 3, 2**64 - 1, 2**64 - 2, 2**63, 2**63 - 1, 2**31, 2**31 - 1, 2**64 - 2**31, 2**32]
+# Values around the limits of double and single precision (boxed)
+FP_D = [s << 63 | x for s in (0, 1) for x in (
+    0, 1, 2**52 - 1, 2**52, 2**52 + 1, 0x7FEF << 48 | 2**48 - 1, 0x7FF0 << 48, 0x7FF8 << 48, 0x7FF0 << 48 | 1,
+    0x3FF0 << 48, 0x3FF0 << 48 | 1, 0x3FEF << 48 | 2**48 - 1, 0x3FF8 << 48, 0x4000 << 48, 0x3FE0 << 48,
+    0x43E0 << 48, 0x43DF << 48 | 2**48 - 1, 0x43F0 << 48, 0x41E0 << 48, 0x41DFFFFFFFC00000, 0x41F0 << 48,
+    0x47EFFFFFE0000000, 0x47EFFFFFF0000000, 0x3810 << 48, 0x380FFFFFE0000000, 0x36A0 << 48, 0x3690 << 48,
+    0x3C90 << 48, 0x3CA0 << 48, 0x1FF0 << 48, 0x2000 << 48, 0x5FE0 << 48)]
+FP_S = [0xFFFFFFFF << 32 | s << 31 | x for s in (0, 1) for x in (
+    0, 1, 0x7FFFFF, 0x800000, 0x800001, 0x7F7FFFFF, 0x7F800000, 0x7FC00000, 0x7F800001, 0x3F800000, 0x3F800001,
+    0x3F7FFFFF, 0x3FC00000, 0x3F000000, 0x5F000000, 0x5EFFFFFF, 0x4F000000, 0x4EFFFFFF, 0x4F800000, 0x5F800000,
+    0x33000000, 0x33800000, 0x1F800000, 0x20000000, 0x5F7FFFFF)]
 AMOS = "amoswap amoadd amoxor amoand amoor amomin amomax amominu amomaxu".split()
 BR = "beq bne blt bge bltu bgeu".split()
 LOADS = "lb lbu lh lhu lw lwu ld".split()
@@ -48,20 +59,22 @@ class Gen:
     def __init__(self, seed, march, priv):
         self.su, self.irq, self.mode = priv != "m", priv == "irq", "m"
         self.vm = False  # translation is on in the lower modes
-        self.ext_a = "a" in march.split("_")[0][4:]
-        self.ext_c = "c" in march.split("_")[0][4:]
+        isa = march.split("_")[0][4:].replace("g", "imafd")
+        self.ext_a, self.ext_c, self.ext_f = ("a" in isa), ("c" in isa), ("d" in isa)
         self.r = random.Random(seed)
         self.out, self.labels = [], 0
         # Each program has its own mix, so some seeds stress one area.
-        self.weights = [self.r.choice((1, 3, 8)) for _ in range(17)]
+        self.weights = [self.r.choice((1, 3, 8)) for _ in range(18)]
         self.weights[7] = self.r.choice((0, 0, 1))  # traps
         self.weights[8] = self.r.choice((0, 0, 1))  # CSR, fence
         self.weights[10] *= self.ext_a
         self.weights[11:16] = [w * self.su for w in self.weights[11:16]]
         self.weights[16] *= self.ext_c
+        self.weights[17] *= 2 * self.ext_f
         # A small register pool gives long dependency chains.
         free = FREE[:-1] if self.ext_c else FREE
         self.regs = self.r.sample(free, self.r.choice((4, 8, len(free))))
+        self.fregs = self.r.sample(range(32), self.r.choice((3, 6, 32)))
         self.windows = self.r.sample(WINDOWS, self.r.choice((1, 2, 12, 15)))
 
     def emit(self, text):
@@ -238,6 +251,7 @@ class Gen:
         self.emit(f"csrr {self.dst()}, misa")
         for _ in range(r.randint(1, 4)):
             if aligned and r.random() < 0.5:
+                self.emit("li x5, 0x40000000")
                 self.emit(r.choice((*MISALIGNED, ".word 0x00010505", ".word 0x85068082")).replace("DST", self.dst()))
             else:
                 self.alu()
@@ -249,6 +263,62 @@ class Gen:
         if not self.irq:
             self.emit(f"csrr {self.dst()}, mepc")
         self.option("rvc")
+
+    def freg(self):
+        return f"f{self.r.choice(self.fregs)}"
+
+    def fp(self):
+        r = self.r
+        if self.mode != "u" and r.random() < 0.8:
+            self.emit("li x5, 0x6000")  # other code may have switched it off
+            self.emit("csrs sstatus, x5")
+        t = r.choice("sd")
+        for _ in range(r.randint(2, 10)):
+            k = r.random()
+            if r.random() < 0.15:
+                t = r.choice("sd")
+            d, a, b, c = (self.freg() for _ in range(4))
+            rm = r.choice(("", "", "", ", rne", ", rtz", ", rdn", ", rup", ", rmm"))
+            if k < 0.12:
+                x = r.choice(EDGES + [r.choice(FP_D), r.choice(FP_D), r.choice(FP_S), r.choice(FP_S), r.getrandbits(64)])
+                self.emit(f"li x5, {x}")
+                self.emit(f"fmv.{r.choice(('d.x', 'd.x', 'w.x'))} {d}, x5")
+            elif k < 0.32:
+                self.emit(f"f{r.choice(('add', 'sub', 'mul'))}.{t} {d}, {a}, {b}{rm}")
+            elif k < 0.48:
+                self.emit(f"f{r.choice(('madd', 'msub', 'nmadd', 'nmsub'))}.{t} {d}, {a}, {b}, {c}{rm}")
+            elif k < 0.54:
+                self.emit(r.choice((f"fdiv.{t} {d}, {a}, {b}{rm}", f"fsqrt.{t} {d}, {a}{rm}")))
+            elif k < 0.62:
+                self.emit(f"f{r.choice(('sgnj', 'sgnjn', 'sgnjx', 'min', 'max'))}.{t} {d}, {a}, {b}")
+            elif k < 0.70:
+                x = r.choice((f"f{r.choice(('eq', 'lt', 'le'))}.{t} {self.dst()}, {a}, {b}",
+                              f"fclass.{t} {self.dst()}, {a}", f"fmv.x.{'w' if t == 's' else 'd'} {self.dst()}, {a}"))
+                self.emit(x)
+            elif k < 0.76:
+                self.emit(f"fcvt.{r.choice(('w', 'wu', 'l', 'lu'))}.{t} {self.dst()}, {a}{rm or ', dyn'}")
+            elif k < 0.81:
+                i = r.choice(("w", "wu", "l", "lu"))
+                self.emit(f"fcvt.{t}.{i} {d}, {self.src()}" + (rm if t == "s" or i[0] == "l" else ""))
+            elif k < 0.84:
+                self.emit(r.choice((f"fcvt.s.d {d}, {a}{rm}", f"fcvt.d.s {d}, {a}")))
+            elif k < 0.93:
+                where = self.address()
+                for _ in range(r.randint(1, 3)):
+                    self.emit(f"f{r.choice('ls')}{r.choice('wd')} {self.freg()}, {where}")
+                    if r.random() < 0.4:
+                        self.emit(f"{r.choice(STORES + LOADS)} {self.reg()}, {where}")
+            elif k < 0.98:
+                self.emit(r.choice((f"csrr {self.dst()}, fflags", f"csrr {self.dst()}, fcsr", f"frrm {self.dst()}",
+                                    f"csrrw {self.dst()}, fflags, {self.src()}", f"csrrci {self.dst()}, fflags, {r.randrange(32)}",
+                                    f"fsrmi {self.dst()}, {r.randrange(5)}", f"fsrmi {self.dst()}, {r.randrange(5)}",
+                                    f"csrrw {self.dst()}, fcsr, {self.src()}")))
+            elif k < 0.99:
+                # Reserved: rounding modes, formats, register fields
+                self.emit(f".word {r.choice((0x00a5d553, 0x02a5e553, 0x64a58553, 0x5825f553, 0x4005f553, 0xc035f553 | 1 << 22, 0x20a5b553, 0x28a5a553, 0xe0a58553, 0xf2059553, 0x06a5f553, 0x0ea5f54b)):#x}")
+            else:
+                self.emit(f"li x5, {r.choice((0, 0, 0x2000, 0x4000)):#x}")
+                self.emit("csrrc x0, sstatus, x5" if self.mode != "u" else "fsflags x0")
 
     def option(self, name):
         if self.ext_c:
@@ -262,8 +332,13 @@ class Gen:
             d, s = f"x{r.choice(low)}", f"x{r.choice(low)}"  # only x8 to x15 fit
             a, b = self.reg(), self.reg()
             imm, shift = r.choice([i for i in range(-32, 32) if i]), r.randrange(1, 64)
-            k = r.randrange(8)
-            if k == 0:
+            k = r.randrange(9 if self.ext_f else 8)
+            if k == 8:
+                f, g = self.freg(), f"f{r.randrange(8, 16)}"
+                self.emit(f"c.addi4spn {d}, x2, {4 * r.randrange(1, 256)}")
+                self.emit(r.choice((f"c.fldsp {f}, {8 * r.randrange(64)}(x2)", f"c.fsdsp {f}, {8 * r.randrange(64)}(x2)",
+                                    f"c.fld {g}, {8 * r.randrange(32)}({d})", f"c.fsd {g}, {8 * r.randrange(32)}({d})")))
+            elif k == 0:
                 self.emit(r.choice((f"c.addi {a}, {imm}", f"c.addiw {a}, {imm}", f"c.li {a}, {imm}",
                                     f"c.lui {a}, {imm % 32 or 1}", f"c.lui {a}, {0xfffe0 + imm % 32}",
                                     f"c.andi {d}, {imm}", "c.nop")))
@@ -675,13 +750,13 @@ class Gen:
     def block(self, n):
         kinds = (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump, self.alu,
                  self.trap, self.system, self.muldiv, self.atomic, self.lower_mode, self.csr,
-                 self.pmp, self.far_call, self.pte, self.compressed)
+                 self.pmp, self.far_call, self.pte, self.compressed, self.fp)
         for _ in range(n):
             # Mode changes in M mode need MIE off, or an interrupt changes MPP.
             on = self.irq and self.mode == "m" and self.r.random() < 0.7
             kind = self.r.choices(kinds, self.weights)[0]
             if on and kind in (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump,
-                               self.trap, self.muldiv, self.atomic, self.far_call, self.compressed):
+                               self.trap, self.muldiv, self.atomic, self.far_call, self.compressed, self.fp):
                 self.emit("csrsi mstatus, 8")
                 kind()
                 self.emit("csrci mstatus, 8")
@@ -698,6 +773,12 @@ class Gen:
             self.setup_modes()
         for x in FREE:
             self.emit(f"li x{x}, {r.choice((r.getrandbits(64), r.getrandbits(8), 0, 2**64 - 1))}")
+        if self.ext_f:
+            self.emit("li x5, 0x6000")
+            self.emit("csrs mstatus, x5")
+            for i in range(32):
+                self.emit(f"li x5, {r.choice((r.getrandbits(64), r.choice(FP_D), r.choice(FP_S)))}")
+                self.emit(f"fmv.d.x f{i}, x5")
         for _ in range(r.randint(1, 3)):
             self.emit(f"li x8, {r.randint(2, 5 if self.su else 12)}")
             outer = self.label()

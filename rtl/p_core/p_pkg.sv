@@ -6,13 +6,15 @@ package p_pkg;
   import rv_pkg::*;
 
   localparam int unsigned ROB_DEPTH  = 64;
-  localparam int unsigned PREGS      = 96;
-  localparam int unsigned FREE_DEPTH = PREGS - 32;  // power of two
+  localparam int unsigned AREGS      = 64;  // x0 to x31, then f0 to f31
+  localparam int unsigned PREGS      = 128;
+  localparam int unsigned FREE_DEPTH = PREGS - AREGS;  // power of two
   localparam int unsigned LQ_DEPTH   = 16;
   localparam int unsigned SQ_DEPTH   = 16;
   localparam int unsigned CKPTS      = 16;  // unresolved or uncommitted branches
   localparam int unsigned IQ_INT     = 24;
   localparam int unsigned IQ_MEM     = 16;
+  localparam int unsigned IQ_FP      = 16;
   localparam int unsigned BLKQ_DEPTH = 8;   // fetched blocks that are not cut yet
   localparam int unsigned IBUF_DEPTH = 8;
   localparam int unsigned UOPQ_DEPTH = 8;
@@ -26,6 +28,7 @@ package p_pkg;
   typedef logic [$clog2(LQ_DEPTH):0]     lq_id_t;
   typedef logic [$clog2(SQ_DEPTH):0]     sq_id_t;
   typedef logic [$clog2(CKPTS):0]        ck_id_t;
+  typedef logic [$clog2(AREGS)-1:0]      areg_t;
   typedef logic [$clog2(PREGS)-1:0]      preg_t;  // p0 is always zero (x0)
   typedef logic [$clog2(RAS_DEPTH)-1:0]  ras_ptr_t;
   typedef logic [GHR_W-1:0]              ghr_t;
@@ -64,6 +67,7 @@ package p_pkg;
     logic [63:0] pc;
     logic [31:0] instr;  // expanded, except if it is illegal
     logic        rvc;    // was compressed
+    logic [15:0] raw;    // the compressed instruction
     logic        fetch_err;
     logic        err_second;
     logic        page_fault;
@@ -79,13 +83,15 @@ package p_pkg;
     rob_id_t rob;
     preg_t   ps1;
     preg_t   ps2;
+    preg_t   ps3;
     logic    rdy1;
     logic    rdy2;
+    logic    rdy3;
     preg_t   pdst;
     logic    rd_we;
     logic    port0_only;
     logic    late;  // multiply or divide: port 1 only, result not after one cycle
-    logic    div;
+    logic    div;   // needs the divider of its unit
   } iq_tag_t;
 
   typedef struct packed {
@@ -94,11 +100,17 @@ package p_pkg;
   } int_op_t;
 
   typedef struct packed {
+    logic [31:0] instr;
+    logic [2:0]  rm;  // resolved rounding mode
+  } fp_op_t;
+
+  typedef struct packed {
     logic [11:0] imm;
     logic [2:0]  funct3;
     logic        load;    // both are set for SC and AMOs
     logic        store;
     logic        atomic;
+    logic        fp;      // load to a floating-point register
     logic [4:0]  funct5;  // of atomics
     lq_id_t      lq;   // loads: own entry
     sq_id_t      sq;   // stores: own entry; loads: first younger store
@@ -109,6 +121,8 @@ package p_pkg;
     logic [31:0] instr;
     logic        rvc;
     logic        rd_we;
+    logic        rd_f;
+    logic        fp;      // has exception flags
     preg_t       pdst;
     preg_t       pold;
     logic        ck;

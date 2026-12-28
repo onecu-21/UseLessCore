@@ -15,7 +15,7 @@ package rv_pkg;
   // taken directly from the instruction word.
   typedef struct packed {
     logic        illegal;
-    logic        rd_we;    // never set for x0
+    logic        rd_we;    // never set for x0, but for f0
     logic        use_rs1;
     logic        use_rs2;
     logic [63:0] imm;
@@ -39,6 +39,14 @@ package rv_pkg;
     logic        sret;
     logic        wfi;
     logic        sfence;   // SFENCE.VMA
+    logic        fp_any;   // needs the floating-point state (mstatus.FS)
+    logic        fp;       // executed by the floating-point unit
+    logic        fp_div;   // by its iterative part: division, square root
+    logic        fp_dyn;   // rounding mode from frm
+    logic        rs1_f;    // floating-point registers
+    logic        rs2_f;
+    logic        use_rs3;  // always floating-point
+    logic        rd_f;
   } dec_t;
 
   typedef enum logic [1:0] {PRV_U = 2'd0, PRV_S = 2'd1, PRV_M = 2'd3} priv_e;
@@ -97,6 +105,9 @@ package rv_pkg;
   localparam logic [11:0] CSR_STVAL         = 12'h143;
   localparam logic [11:0] CSR_SIP           = 12'h144;
   localparam logic [11:0] CSR_SATP          = 12'h180;
+  localparam logic [11:0] CSR_FFLAGS        = 12'h001;
+  localparam logic [11:0] CSR_FRM           = 12'h002;
+  localparam logic [11:0] CSR_FCSR          = 12'h003;
   localparam logic [11:0] CSR_MSTATUS       = 12'h300;
   localparam logic [11:0] CSR_MISA          = 12'h301;
   localparam logic [11:0] CSR_MEDELEG       = 12'h302;

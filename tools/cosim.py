@@ -26,7 +26,8 @@ RVC = 0
 OWN_VALUE = {0xC00, 0xC01, 0xB00, 0xF11, 0xF12, 0xF13}
 # Spike counts the 5 instructions of its boot code, until minstret is written.
 INSTRET, BOOT_CODE = {0xC02, 0xB02}, 5
-LINE = re.compile(r"core\s+\d+: \d 0x([0-9a-f]+) \(0x([0-9a-f]+)\)(?: x(\d+)\s+0x([0-9a-f]+))?")
+LINE = re.compile(r"core\s+\d+: \d 0x([0-9a-f]+) \(0x([0-9a-f]+)\)")
+REG = re.compile(r" ([xf]\d+)\s+0x([0-9a-f]+)")
 
 
 def encoding(text):
@@ -43,7 +44,8 @@ def spike_trace(lines):
         pc = int(m[1], 16)
         started = started or pc == ENTRY  # skip Spike's boot ROM
         if started:
-            rd = None if m[3] is None or m[3] == "0" else (int(m[3]), int(m[4], 16))
+            w = REG.search(text, m.end())
+            rd = None if w is None or w[1] == "x0" else (w[1], int(w[2], 16))
             yield pc, encoding(m[2]), rd
 
 
@@ -57,7 +59,7 @@ def core_trace(path):
         if handlers:
             handlers -= encoding(f[1]) in (MRET, SRET)
             continue
-        yield int(f[0], 16), encoding(f[1]), (int(f[2]), int(f[3], 16)) if len(f) == 4 else None
+        yield int(f[0], 16), encoding(f[1]), (f[2], int(f[3], 16)) if len(f) == 4 else None
 
 
 def same(got, exp):
@@ -73,7 +75,7 @@ def same(got, exp):
 
 def show(entry):
     pc, instr, rd = entry
-    return f"pc {pc:x} instr " + (f"{instr:08x}" if instr != RVC else "compressed") + (f" x{rd[0]}={rd[1]:x}" if rd else "")
+    return f"pc {pc:x} instr " + (f"{instr:08x}" if instr != RVC else "compressed") + (f" {rd[0]}={rd[1]:x}" if rd else "")
 
 
 def compare(core, want):

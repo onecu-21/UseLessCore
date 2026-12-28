@@ -37,10 +37,11 @@ module p_decode
   endfunction
 
   for (genvar i = 0; i < 2; i++) begin : g_dec
-    rv_cexp u_cexp (.c(in[i].instr[15:0]), .instr(c_instr[i]), .illegal(c_bad[i]));
+    rv_cexp #(.EXT_D(1'b1)) u_cexp (
+        .c(in[i].instr[15:0]), .instr(c_instr[i]), .illegal(c_bad[i]));
     assign instr[i] = in[i].rvc ? c_instr[i] : in[i].instr;
     rv_decoder #(
-        .EXT_A(1'b1), .EXT_S(1'b1)
+        .EXT_A(1'b1), .EXT_F(1'b1), .EXT_S(1'b1)
     ) u_dec (.instr(instr[i]), .dec(raw[i]));
 
     always_comb begin
@@ -70,6 +71,7 @@ module p_decode
       out[i].pc        = in[i].pc;
       out[i].instr     = instr[i];
       out[i].rvc       = in[i].rvc;
+      out[i].raw       = in[i].instr[15:0];
       out[i].fetch_err = in[i].err;
       out[i].err_second = in[i].err_second;
       out[i].page_fault = in[i].page_fault;

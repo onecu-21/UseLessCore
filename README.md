@@ -31,6 +31,16 @@ mkdir ../build-spike && cd ../build-spike
 
 `picolibc`는 `-v-` 테스트가 쓰는 C 헤더 때문에 필요하다. 라이브러리는 링크하지 않는다.
 
+부동소수점 검사(`make -C sim testfloat`)에는 Berkeley TestFloat가 필요하다.
+
+```sh
+mkdir -p ~/rv64-tools/src && cd ~/rv64-tools/src
+git clone https://github.com/ucb-bar/berkeley-softfloat-3.git && git -C berkeley-softfloat-3 checkout c7108fe3ed4138751b141840b1cc359af0f1d445
+git clone https://github.com/ucb-bar/berkeley-testfloat-3.git && git -C berkeley-testfloat-3 checkout 5dc488743ce3a2a39eb405a061e6b3696a945ac8
+make -C berkeley-softfloat-3/build/Linux-x86_64-GCC SPECIALIZE_TYPE=RISCV
+make -C berkeley-testfloat-3/build/Linux-x86_64-GCC testfloat_gen SPECIALIZE_TYPE=RISCV
+```
+
 합성 확인에는 `sv2v`도 필요하다. Ubuntu의 Yosys가 읽지 못하는 SystemVerilog 문법을 Verilog로 바꿔 준다. [sv2v 릴리스](https://github.com/zachjs/sv2v/releases)의 `sv2v-Linux.zip`(확인한 버전: v0.0.13)에서 `sv2v`를 꺼내 `~/rv64-tools/bin/sv2v`에 둔다.
 
 ## 테스트
@@ -38,6 +48,8 @@ mkdir ../build-spike && cd ../build-spike
 make -C sim check      # 아래를 모두 실행
 make -C sim spike      # 공식 테스트 246개를 Spike에서 실행
 make -C sim selftest   # Verilator 하네스 자체 검사 (CPU 없음)
+make -C sim cexp       # 압축 명령 전부를 펼쳐서 GNU 어셈블러와 비교
+make -C sim testfloat  # 부동소수점 연산기를 TestFloat와 비교
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim rand       # 랜덤 프로그램을 두 코어에서 실행하고 Spike와 비교

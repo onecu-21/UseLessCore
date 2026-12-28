@@ -12,7 +12,7 @@ module rv_priv
   import rv_pkg::*;
 #(
     parameter logic [63:0] HART_ID  = 64'd0,
-    parameter logic [25:0] MISA_EXT = 26'h014_1105  // I, M, A, C, S, U
+    parameter logic [25:0] MISA_EXT = 26'h014_112d  // I, M, A, C, F, D, S, U
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -37,6 +37,8 @@ module rv_priv
     output logic [63:0] mepc,
     output logic [63:0] sepc,
     input  logic [ 1:0] retire,
+    input  logic [ 4:0] fflags_set,  // floating-point exceptions of these instructions
+    input  logic        fs_dirty,    // they changed the floating-point state
 
     // Interrupt lines, and the time from the platform
     input  logic        irq_m_soft,
@@ -58,6 +60,8 @@ module rv_priv
     output logic        tw,
     output logic        tsr,
     output logic        rvc_en,    // misa.C
+    output logic        fs_off,    // floating-point instructions are illegal
+    output logic [2:0]  frm,
     output pmp_t [PMP_ENTRIES-1:0] pmp
 );
   localparam logic [11:0] MIDELEG_MASK = 12'h222;
@@ -78,12 +82,14 @@ module rv_priv
   logic mfiom, sfiom, inhibit_cy, inhibit_ir;
   logic [63:1] mepc_q, sepc_q;
   logic misa_c;
+  logic [4:0] fflags;
   logic [15:0] asid;  // stored only: the TLBs are emptied instead
 
   // Without compressed instructions the return addresses are 4-byte aligned.
   assign rvc_en = MISA_EXT[2] && misa_c;
   assign mepc = {mepc_q[63:2], mepc_q[1] && rvc_en, 1'b0};
   assign sepc = {sepc_q[63:2], sepc_q[1] && rvc_en, 1'b0};
+  assign fs_off = fs == 2'b00;
   assign tvm  = tvm_q;
   assign tw   = tw_q;
   assign tsr  = tsr_q;
@@ -151,6 +157,9 @@ module rv_priv
     case (csr_addr)
       CSR_MSTATUS:       rdata = mstatus;
       CSR_SSTATUS:       rdata = sstatus;
+      CSR_FFLAGS:        rdata = {59'b0, fflags};
+      CSR_FRM:           rdata = {61'b0, frm};
+      CSR_FCSR:          rdata = {56'b0, frm, fflags};
       CSR_MISA:          rdata = {2'd2, 36'b0, MISA_EXT[25:3], rvc_en, MISA_EXT[1:0]};
       CSR_MEDELEG:       rdata = {48'b0, medeleg};
       CSR_MIDELEG:       rdata = {52'b0, mideleg};
@@ -190,14 +199,15 @@ module rv_priv
     endcase
   end
 
-  logic user_counter, counter_ok;
+  logic user_counter, counter_ok, fp_csr;
+  assign fp_csr       = csr_addr == CSR_FFLAGS || csr_addr == CSR_FRM || csr_addr == CSR_FCSR;
   assign user_counter = csr_addr[11:2] == 10'h300;
   assign counter_ok   = (prv == PRV_M || mcounteren[csr_addr[1:0] & {2{user_counter}}])
                      && (prv != PRV_U || scounteren[csr_addr[1:0] & {2{user_counter}}]);
 
   assign write       = !csr_no_write;
   assign csr_illegal = !known || prv < csr_addr[9:8] || (write && csr_addr[11:10] == 2'b11)
-                    || (user_counter && !counter_ok)
+                    || (user_counter && !counter_ok) || (fp_csr && fs_off)
                     || (csr_addr == CSR_SATP && prv == PRV_S && tvm_q);
   assign csr_rdata   = rdata;
   assign we          = csr_valid && write && !csr_illegal;
@@ -242,6 +252,8 @@ module rv_priv
       mscratch   <= '0;
       sscratch   <= '0;
       misa_c     <= 1'b1;
+      fflags     <= '0;
+      frm        <= '0;
       mepc_q     <= '0;
       sepc_q     <= '0;
       mcause     <= '0;
@@ -261,6 +273,9 @@ module rv_priv
       // An explicit write below overrides the increment of the same cycle.
       if (!inhibit_cy) mcycle <= mcycle + 64'd1;
       if (!inhibit_ir) minstret <= minstret + 64'(retire);
+
+      fflags <= fflags | fflags_set;
+      if (fs_dirty) fs <= 2'b11;
 
       if (trap_valid && to_s) begin
         prv    <= PRV_S;
@@ -291,7 +306,11 @@ module rv_priv
         spp   <= PRV_U;
         mprv  <= 1'b0;
       end else if (we) begin
+        if (fp_csr) fs <= 2'b11;
         case (csr_addr)
+          CSR_FFLAGS:        fflags <= wdata[4:0];
+          CSR_FRM:           frm <= wdata[2:0];
+          CSR_FCSR:          {frm, fflags} <= wdata[7:0];
           CSR_MSTATUS, CSR_SSTATUS: begin
             sie_g <= wdata[1];
             spie  <= wdata[5];

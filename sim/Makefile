@@ -3,6 +3,7 @@
 #   make -C sim spike       run them on Spike (checks tools, tests and runner)
 #   make -C sim selftest    check the Verilator harness against a dummy DUT
 #   make -C sim cexp        check the expansion of every compressed instruction
+#   make -C sim testfloat   check the floating-point units with Berkeley TestFloat
 #   make -C sim e_core      run the E-core's required tests, with Spike comparison
 #   make -C sim p_core      the same for the P-core
 #   make -C sim rand        random programs on both cores, compared with Spike
@@ -16,6 +17,7 @@ TESTS_SRC := $(ROOT)/third_party/riscv-tests
 TESTS_OUT := $(BUILD)/tests
 PICOLIBC  ?= /usr/lib/picolibc/riscv64-unknown-elf/include
 SV2V      ?= $(HOME)/rv64-tools/bin/sv2v
+TESTFLOAT ?= $(HOME)/rv64-tools/src/berkeley-testfloat-3/build/Linux-x86_64-GCC/testfloat_gen
 SPIKE     ?= $(HOME)/rv64-tools/spike/bin/spike
 JOBS      ?= 8
 
@@ -41,11 +43,11 @@ E_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv 
 P_REQUIRED := $(ROOT)/tb/p_core/required.list
 # These check themselves: their timing cannot match Spike's.
 P_SELF     := $(ROOT)/tb/p_core/self_check.list
-P_ISA      := rv64imac_zicsr_zifencei
+P_ISA      := rv64gc
 P_SPIKE    := -m2 --isa=$(P_ISA)_zicntr_zicclsm $(M_S_U)
-P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv) \
+P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_fetch.sv p_align.sv p_decode.sv \
-                p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_core.sv)
+                p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
 
 # Our own tests, named dir-p-*, next to the official ones.
 DIRECTED := $(patsubst $(ROOT)/tests/directed/%.S,dir-p-%,$(wildcard $(ROOT)/tests/directed/*.S))
@@ -55,8 +57,8 @@ RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest cexp e_core p_core rand rand_e_core rand_p_core rand_irq_p_core synth_e_core synth_p_core clean
-check: spike selftest cexp e_core p_core rand synth_e_core synth_p_core
+.PHONY: check tests spike selftest cexp testfloat e_core p_core rand rand_e_core rand_p_core rand_irq_p_core synth_e_core synth_p_core clean
+check: spike selftest cexp testfloat e_core p_core rand synth_e_core synth_p_core
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
 	@mkdir -p $(BUILD)
@@ -77,6 +79,14 @@ spike: tests
 	python3 $(ROOT)/tools/run_tests.py --name spike --list $(BUILD)/tests.list \
 	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/spike.json \
 	  -- $(SPIKE) --isa=rv64gc_zicntr_zicclsm {elf}
+
+# The floating-point units alone, against Berkeley TestFloat
+FPU_CASES ?= 1000000
+$(BUILD)/fpu/Vtb_fpu: $(addprefix $(ROOT)/rtl/shared/,rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv) $(ROOT)/tests/fpu/tb_fpu.sv $(ROOT)/tests/fpu/fpu_main.cpp
+	verilator --cc --exe --build -j $(JOBS) -Wall -Wno-SYNCASYNCNET -O3 -CFLAGS "-O2 -std=c++17" --top-module tb_fpu --Mdir $(@D) $^
+
+testfloat: $(BUILD)/fpu/Vtb_fpu
+	python3 $(ROOT)/tests/fpu/run.py $< $(TESTFLOAT) $(JOBS) $(FPU_CASES)
 
 # Every compressed instruction, checked with the GNU tools
 $(BUILD)/cexp/Vtb_cexp: $(ROOT)/rtl/shared/rv_cexp.sv $(ROOT)/tests/cexp/tb_cexp.sv
@@ -142,4 +152,4 @@ synth_p_core: $(BUILD)/synth/p_core.v
 	@grep -E 'umber of cells' $(BUILD)/synth/p_core.log | tail -1
 
 clean:
-	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/cexp $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/rand $(BUILD)/synth
+	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/cexp $(BUILD)/fpu $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/rand $(BUILD)/synth

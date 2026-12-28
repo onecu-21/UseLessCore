@@ -1,11 +1,11 @@
 {
-  "phase": "P6 완료: P-core가 압축 명령까지 200개를, E-core가 RV64IM의 68개를 통과. P-core의 남은 46개는 부동소수점(P7)",
+  "phase": "P7 완료: P-core가 공식 테스트 246개를 모두, E-core가 RV64IM의 68개를 통과. 다음은 P-core 튜닝(P8), 그다음 E-core의 나머지 확장(E3)",
   "suites": [
     {"name": "rv64ui", "total": 110, "e_core": 55, "p_core": 110},
     {"name": "rv64um", "total": 26, "e_core": 13, "p_core": 26},
     {"name": "rv64ua", "total": 38, "e_core": null, "p_core": 38},
-    {"name": "rv64uf", "total": 22, "e_core": null, "p_core": null},
-    {"name": "rv64ud", "total": 24, "e_core": null, "p_core": null},
+    {"name": "rv64uf", "total": 22, "e_core": null, "p_core": 22},
+    {"name": "rv64ud", "total": 24, "e_core": null, "p_core": 24},
     {"name": "rv64uc", "total": 2, "e_core": null, "p_core": 2},
     {"name": "rv64mi", "total": 17, "e_core": null, "p_core": 17},
     {"name": "rv64si", "total": 7, "e_core": null, "p_core": 7}
@@ -21,7 +21,7 @@
     {"id": "P4", "core": "P-core", "what": "M/S/U, 트랩, 인터럽트, PMP", "state": "done"},
     {"id": "P5", "core": "P-core", "what": "Sv39", "state": "done"},
     {"id": "P6", "core": "P-core", "what": "C", "state": "done"},
-    {"id": "P7", "core": "P-core", "what": "F, D", "state": "todo"},
+    {"id": "P7", "core": "P-core", "what": "F, D", "state": "done"},
     {"id": "P8", "core": "P-core", "what": "안정화와 튜닝", "state": "todo"},
     {"id": "E3", "core": "E-core", "what": "A, 특권 구조, Sv39, C, F, D", "state": "todo"}
   ]

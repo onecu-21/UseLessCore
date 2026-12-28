@@ -76,6 +76,7 @@ module p_lsu
     logic [63:3] word2;  // where the second half of a split load is
     logic [2:0]  funct3;
     logic        atomic;
+    logic        fp;
     logic [4:0]  funct5;
     logic        io;
     sq_id_t      sq;
@@ -96,6 +97,7 @@ module p_lsu
     logic       part;    // first half of a crossing load
     logic       second;
     logic       amo;
+    logic       fp;
     logic [2:0] funct3;
     logic [2:0] offset;
     rob_id_t    rob;
@@ -138,7 +140,7 @@ module p_lsu
     if (sc_fire && !resv_hit) sq[sq_head[SqW-1:0]].strb <= '0;
     if (agu_valid && agu_op.load)
       lq[agu_op.lq[LqW-1:0]] <= {agu_addr, agu_strb[7:0], agu_strb[15:8] != '0, agu_word2, agu_op.funct3,
-                                 agu_op.atomic, agu_op.funct5, agu_io, agu_op.sq, agu_rob, agu_pdst,
+                                 agu_op.atomic, agu_op.fp, agu_op.funct5, agu_io, agu_op.sq, agu_rob, agu_pdst,
                                  agu_rd_we};
   end
 
@@ -270,7 +272,8 @@ module p_lsu
     case (res_f3)
       3'd0: res = {{56{raw[7]}}, raw[7:0]};
       3'd1: res = {{48{raw[15]}}, raw[15:0]};
-      3'd2: res = {{32{raw[31]}}, raw[31:0]};
+      // Single precision fills the upper half with ones.
+      3'd2: res = {{32{raw[31] || (ld_now ? ld.fp : re.fp)}}, raw[31:0]};
       3'd4: res = {56'b0, raw[7:0]};
       3'd5: res = {48'b0, raw[15:0]};
       3'd6: res = {32'b0, raw[31:0]};
@@ -289,7 +292,7 @@ module p_lsu
     if (rsp_valid && re.part) first <= rsp_rdata;
     for (int i = 0; i < 8; i++) if (killed(flush, rq[i].rob, rob_head)) rq[i].dead <= 1'b1;
     if (ld_fire)
-      rq[rq_tail] <= {1'b0, ld.split && !ld_half, ld_half, ld.atomic && ld.funct5 != 5'b00010,
+      rq[rq_tail] <= {1'b0, ld.split && !ld_half, ld_half, ld.atomic && ld.funct5 != 5'b00010, ld.fp,
                       ld.funct3, ld.addr[2:0], ld.rob,
                       ld.pdst, ld.rd_we};
   end

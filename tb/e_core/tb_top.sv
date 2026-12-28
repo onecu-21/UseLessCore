@@ -61,7 +61,7 @@ module tb_top #(
   always_ff @(posedge clk) begin
     if (trace_fd != 0 && trace_valid) begin
       if (trace_rd_we)
-        $fwrite(trace_fd, "%h %h %0d %h\n", trace_pc, trace_instr, trace_instr[11:7], trace_rd_data);
+        $fwrite(trace_fd, "%h %h x%0d %h\n", trace_pc, trace_instr, trace_instr[11:7], trace_rd_data);
       else $fwrite(trace_fd, "%h %h\n", trace_pc, trace_instr);
     end
   end
