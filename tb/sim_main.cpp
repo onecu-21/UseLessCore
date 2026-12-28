@@ -74,6 +74,16 @@ uint64_t load_elf(const char* path, Mem& mem, uint64_t words) {
 
 }  // namespace
 
+// The memory is part of the platform around a core, or directly in the testbench.
+template <class R>
+auto memory(R* r, int) -> decltype((r->tb_top__DOT__u_platform__DOT__u_mem__DOT__mem)) {
+  return r->tb_top__DOT__u_platform__DOT__u_mem__DOT__mem;
+}
+template <class R>
+auto memory(R* r, long) -> decltype((r->tb_top__DOT__u_mem__DOT__mem)) {
+  return r->tb_top__DOT__u_mem__DOT__mem;
+}
+
 int main(int argc, char** argv) {
   auto ctx = std::make_unique<VerilatedContext>();
   ctx->commandArgs(argc, argv);
@@ -93,7 +103,7 @@ int main(int argc, char** argv) {
   top->rst_n = 0;
   top->eval();
   try {
-    auto& mem = top->rootp->tb_top__DOT__u_mem__DOT__mem;
+    auto& mem = memory(top->rootp, 0);
     constexpr uint64_t words = sizeof(mem) / sizeof(uint64_t);
     for (uint64_t i = 0; i < words; i++) mem[i] = 0;
     top->tohost_addr = load_elf(elf, mem, words);

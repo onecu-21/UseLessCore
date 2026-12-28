@@ -1,14 +1,14 @@
 {
-  "phase": "P8 완료: P-core가 공식 테스트 246개를 모두 통과하고 튜닝을 마침(CoreMark IPC 1.28). E-core는 RV64IM의 68개를 통과. 다음은 E-core의 나머지 확장(E3)",
+  "phase": "모든 마일스톤 완료: 두 코어가 요청받은 확장 전부를 실행하고, 공식 테스트 246개를 각각 모두 통과",
   "suites": [
-    {"name": "rv64ui", "total": 110, "e_core": 55, "p_core": 110},
-    {"name": "rv64um", "total": 26, "e_core": 13, "p_core": 26},
-    {"name": "rv64ua", "total": 38, "e_core": null, "p_core": 38},
-    {"name": "rv64uf", "total": 22, "e_core": null, "p_core": 22},
-    {"name": "rv64ud", "total": 24, "e_core": null, "p_core": 24},
-    {"name": "rv64uc", "total": 2, "e_core": null, "p_core": 2},
-    {"name": "rv64mi", "total": 17, "e_core": null, "p_core": 17},
-    {"name": "rv64si", "total": 7, "e_core": null, "p_core": 7}
+    {"name": "rv64ui", "total": 110, "e_core": 110, "p_core": 110},
+    {"name": "rv64um", "total": 26, "e_core": 26, "p_core": 26},
+    {"name": "rv64ua", "total": 38, "e_core": 38, "p_core": 38},
+    {"name": "rv64uf", "total": 22, "e_core": 22, "p_core": 22},
+    {"name": "rv64ud", "total": 24, "e_core": 24, "p_core": 24},
+    {"name": "rv64uc", "total": 2, "e_core": 2, "p_core": 2},
+    {"name": "rv64mi", "total": 17, "e_core": 17, "p_core": 17},
+    {"name": "rv64si", "total": 7, "e_core": 7, "p_core": 7}
   ],
   "milestones": [
     {"id": "계획", "core": "공통", "what": "docs/spec_plan.md 작성과 검토", "state": "done"},
@@ -23,6 +23,6 @@
     {"id": "P6", "core": "P-core", "what": "C", "state": "done"},
     {"id": "P7", "core": "P-core", "what": "F, D", "state": "done"},
     {"id": "P8", "core": "P-core", "what": "안정화와 튜닝", "state": "done"},
-    {"id": "E3", "core": "E-core", "what": "A, 특권 구조, Sv39, C, F, D", "state": "todo"}
+    {"id": "E3", "core": "E-core", "what": "A, 특권 구조, Sv39, C, F, D", "state": "done"}
   ]
 }

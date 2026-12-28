@@ -3,7 +3,7 @@
 // Takes 64/BITS cycles, half of that for MULW, and one more for a negative
 // second operand of MULH. `done` is high for one cycle. BITS must divide 32.
 module e_mul #(
-    parameter int unsigned BITS = 4
+    parameter int unsigned BITS = 8
 ) (
     input  logic        clk,
     input  logic        rst_n,

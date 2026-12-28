@@ -29,12 +29,10 @@ module p_decode
   logic take0, take1;
 
   for (genvar i = 0; i < 2; i++) begin : g_dec
-    rv_cexp #(.EXT_D(1'b1)) u_cexp (
+    rv_cexp u_cexp (
         .c(in[i].instr[15:0]), .instr(c_instr[i]), .illegal(c_bad[i]));
     assign instr[i] = in[i].rvc ? c_instr[i] : in[i].instr;
-    rv_decoder #(
-        .EXT_A(1'b1), .EXT_F(1'b1), .EXT_S(1'b1)
-    ) u_dec (.instr(instr[i]), .dec(raw[i]));
+    rv_decoder u_dec (.instr(instr[i]), .dec(raw[i]));
 
     always_comb begin
       d[i] = raw[i];

@@ -1,9 +1,6 @@
 // Turns a 16-bit instruction of the C extension into the 32-bit one that does
-// the same. Reserved encodings set `illegal`. EXT_D adds the loads and stores
-// of double-precision registers.
-module rv_cexp #(
-    parameter bit EXT_D = 1'b0
-) (
+// the same. Reserved encodings set `illegal`.
+module rv_cexp (
     input  logic [15:0] c,
     output logic [31:0] instr,
     output logic        illegal
@@ -53,16 +50,10 @@ module rv_cexp #(
         instr   = i_type(imm_4spn, 5'd2, 3'd0, rdp, OP_IMM);
         illegal = c[12:5] == '0;
       end
-      5'b00_001: begin
-        instr   = i_type(imm_ld, rsp, 3'd3, rdp, LOAD_FP);
-        illegal = !EXT_D;
-      end
+      5'b00_001: instr = i_type(imm_ld, rsp, 3'd3, rdp, LOAD_FP);
       5'b00_010: instr = i_type(imm_lw, rsp, 3'd2, rdp, LOAD);
       5'b00_011: instr = i_type(imm_ld, rsp, 3'd3, rdp, LOAD);
-      5'b00_101: begin
-        instr   = s_type(imm_ld, rdp, rsp, 3'd3, STORE_FP);
-        illegal = !EXT_D;
-      end
+      5'b00_101: instr = s_type(imm_ld, rdp, rsp, 3'd3, STORE_FP);
       5'b00_110: instr = s_type(imm_lw, rdp, rsp, 3'd2, STORE);
       5'b00_111: instr = s_type(imm_ld, rdp, rsp, 3'd3, STORE);
 
@@ -100,10 +91,7 @@ module rv_cexp #(
       instr = {imm_b[12], imm_b[10:5], 5'd0, rsp, 2'b00, c[13], imm_b[4:1], imm_b[11], BRANCH};
 
       5'b10_000: instr = i_type({6'b000000, c[12], c[6:2]}, rd, 3'd1, rd, OP_IMM);
-      5'b10_001: begin
-        instr   = i_type(imm_ldsp, 5'd2, 3'd3, rd, LOAD_FP);
-        illegal = !EXT_D;
-      end
+      5'b10_001: instr = i_type(imm_ldsp, 5'd2, 3'd3, rd, LOAD_FP);
       5'b10_010: begin
         instr   = i_type(imm_lwsp, 5'd2, 3'd2, rd, LOAD);
         illegal = rd == 5'd0;
@@ -120,10 +108,7 @@ module rv_cexp #(
           illegal = !c[12];
         end
       end
-      5'b10_101: begin
-        instr   = s_type(imm_sdsp, rs2, 5'd2, 3'd3, STORE_FP);
-        illegal = !EXT_D;
-      end
+      5'b10_101: instr = s_type(imm_sdsp, rs2, 5'd2, 3'd3, STORE_FP);
       5'b10_110: instr = s_type(imm_swsp, rs2, 5'd2, 3'd2, STORE);
       5'b10_111: instr = s_type(imm_sdsp, rs2, 5'd2, 3'd3, STORE);
       default:   illegal = 1'b1;

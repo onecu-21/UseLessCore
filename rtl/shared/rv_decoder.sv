@@ -1,14 +1,9 @@
-// RV64IM + Zicsr + Zifencei decoder. Every encoding that is not implemented
-// raises `illegal`, and then no other control signal is set. EXT_A adds the A
-// extension, EXT_F both F and D, EXT_S the instructions of S mode. The decoder does not know the
-// current mode.
+// Decoder for all 32-bit instructions. Every encoding that is not implemented
+// raises `illegal`, and then no other control signal is set. The decoder does
+// not know the current mode.
 module rv_decoder
   import rv_pkg::*;
-#(
-    parameter bit EXT_A = 1'b0,
-    parameter bit EXT_F = 1'b0,
-    parameter bit EXT_S = 1'b0
-) (
+(
     input  logic [31:0] instr,
     output dec_t        dec
 );
@@ -146,7 +141,6 @@ module rv_decoder
           5'b10000, 5'b10100, 5'b11000, 5'b11100: ;  // SC and AMOs
           default: d.illegal = 1'b1;
         endcase
-        if (!EXT_A) d.illegal = 1'b1;
       end
       7'b0000111: begin  // LOAD-FP
         d.rd_we   = 1'b1;
@@ -156,7 +150,7 @@ module rv_decoder
         d.opb_imm = 1'b1;
         d.load    = 1'b1;
         d.fp_any  = 1'b1;
-        d.illegal = !EXT_F || funct3[2:1] != 2'b01;
+        d.illegal = funct3[2:1] != 2'b01;
       end
       7'b0100111: begin  // STORE-FP
         d.use_rs1 = 1'b1;
@@ -166,7 +160,7 @@ module rv_decoder
         d.opb_imm = 1'b1;
         d.store   = 1'b1;
         d.fp_any  = 1'b1;
-        d.illegal = !EXT_F || funct3[2:1] != 2'b01;
+        d.illegal = funct3[2:1] != 2'b01;
       end
       7'b1000011, 7'b1000111, 7'b1001011, 7'b1001111: begin  // fused multiply-add
         d.rd_we   = 1'b1;
@@ -179,7 +173,7 @@ module rv_decoder
         d.fp_any  = 1'b1;
         d.fp      = 1'b1;
         rounds    = 1'b1;
-        d.illegal = !EXT_F || instr[26];
+        d.illegal = instr[26];
       end
       7'b1010011: begin  // OP-FP
         d.rd_we   = 1'b1;
@@ -237,7 +231,7 @@ module rv_decoder
           end
           default: d.illegal = 1'b1;
         endcase
-        if (!EXT_F || instr[26]) d.illegal = 1'b1;
+        if (instr[26]) d.illegal = 1'b1;
       end
       7'b0001111: begin  // MISC-MEM: FENCE is a no-op, no other agent sees the memory
         d.fence_i = funct3 == 3'b001;
@@ -251,12 +245,11 @@ module rv_decoder
             32'h3020_0073: d.mret = 1'b1;
             32'h1050_0073: d.wfi = 1'b1;
             32'h1020_0073: begin
-              d.sret    = 1'b1;
-              d.illegal = !EXT_S;
+              d.sret = 1'b1;
             end
             default: begin
               d.sfence  = 1'b1;
-              d.illegal = !EXT_S || funct7 != 7'b0001001 || instr[11:7] != 5'd0;
+              d.illegal = funct7 != 7'b0001001 || instr[11:7] != 5'd0;
             end
           endcase
         end else begin

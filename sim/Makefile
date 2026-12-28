@@ -11,10 +11,10 @@
 #   make -C sim bench       benchmarks on both cores, compared with Spike and
 #                           then measured (cycles and IPC)
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
-#   make -C sim synth_p_core  the same for the P-core (about three minutes)
+#   make -C sim synth_p_core  the same for the P-core (about five minutes)
+#   make -C sim check       all of the above
 #   make -C sim timing_e_core timing_p_core  estimate the longest path with a
 #                           standard cell library (needs LIBERTY)
-#   make -C sim check       all of the above
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 BUILD     := $(ROOT)/build
 TESTS_SRC := $(ROOT)/third_party/riscv-tests
@@ -37,33 +37,34 @@ MEM_fast := -GMEM_LATENCY=1
 MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1
 MEM_far  := -GMEM_LATENCY=20
 
-# Tests each core must pass now, and the ISA it is compared with. Both only
-# ever grow.
-M_ONLY     := --priv=m --pmpregions=0
-M_S_U      := --priv=msu --pmpregions=16 --pmpgranularity=64 --triggers=0
-E_REQUIRED := $(ROOT)/tb/e_core/required.list
-E_ISA      := rv64im_zicsr_zifencei
-E_SPIKE    := --isa=$(E_ISA)_zicclsm $(M_ONLY)
-E_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_csr.sv rv_mem_arb.sv) \
-              $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_core.sv)
-P_REQUIRED := $(ROOT)/tb/p_core/required.list
+# Both cores have the same ISA, pass the same tests, and are compared with the
+# same model.
+REQUIRED   := $(ROOT)/tb/required.list
 # These check themselves: their timing cannot match Spike's.
-P_SELF     := $(ROOT)/tb/p_core/self_check.list
-P_ISA      := rv64gc
-P_SPIKE    := -m2 --isa=$(P_ISA)_zicntr_zicclsm $(M_S_U)
-P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv) \
+SELF_CHECK := $(ROOT)/tb/self_check.list
+ISA        := rv64gc
+SPIKE_ARGS := -m2 --isa=$(ISA)_zicntr_zicclsm --priv=msu --pmpregions=16 --pmpgranularity=64 --triggers=0
+CORES      := e_core p_core
+SHARED_RTL := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv \
+                rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv)
+E_RTL      := $(SHARED_RTL) $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_core.sv)
+P_RTL      := $(SHARED_RTL) $(ROOT)/rtl/shared/rv_ram.sv \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
+# The system around the core
+TB_SRC     := $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_clint.sv) \
+              $(addprefix $(ROOT)/tb/,rv_mem.sv rv_platform.sv sim_main.cpp)
 
 # Our own tests, named dir-p-*, next to the official ones.
 DIRECTED := $(patsubst $(ROOT)/tests/directed/%.S,dir-p-%,$(wildcard $(ROOT)/tests/directed/*.S))
 
+RAND       := $(CORES:%=rand_%) $(CORES:%=rand_irq_%)
 RAND_SEEDS ?= 1:300
 RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest cexp testfloat e_core p_core rand rand_e_core rand_p_core rand_irq_p_core synth_e_core synth_p_core timing_e_core timing_p_core clean
+.PHONY: check tests spike selftest cexp testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core timing_e_core timing_p_core clean
 check: spike selftest cexp testfloat e_core p_core rand bench synth_e_core synth_p_core
 
 include $(ROOT)/sim/bench.mk
@@ -86,7 +87,7 @@ tests: $(BUILD)/tests.list $(addprefix $(TESTS_OUT)/,$(DIRECTED))
 spike: tests
 	python3 $(ROOT)/tools/run_tests.py --name spike --list $(BUILD)/tests.list \
 	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/spike.json \
-	  -- $(SPIKE) --isa=rv64gc_zicntr_zicclsm {elf}
+	  -- $(SPIKE) --isa=$(ISA)_zicntr_zicclsm {elf}
 
 # The floating-point units alone, against Berkeley TestFloat
 FPU_CASES ?= 1000000
@@ -109,38 +110,31 @@ $(BUILD)/selftest/Vtb_top: $(ROOT)/tb/selftest/tb_top.sv $(ROOT)/tb/rv_mem.sv $(
 selftest: $(BUILD)/selftest/Vtb_top tests
 	python3 $(ROOT)/tb/selftest/run.py $< $(TESTS_OUT)/rv64ui-p-add
 
-$(BUILD)/e_core_%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
+$(BUILD)/e_core_%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(TB_SRC)
 	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
 
-e_core: $(BUILD)/e_core_fast/Vtb_top $(BUILD)/e_core_slow/Vtb_top tests
-	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name e_core_$$l --list $(E_REQUIRED) \
-	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/e_core_$$l.json \
-	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/e_core_$$l/Vtb_top $(SPIKE) '$(E_SPIKE)' {elf} || exit 1; done
-
-$(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/rtl/shared/rv_clint.sv $(ROOT)/tb/p_core/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
+$(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/tb/p_core/tb_top.sv $(TB_SRC)
 	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
 
-p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top tests
-	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name p_core_$$l --list $(P_REQUIRED) \
-	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/p_core_$$l.json \
-	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/p_core_$$l/Vtb_top $(SPIKE) '$(P_SPIKE)' {elf} || exit 1; \
-	  python3 $(ROOT)/tools/run_tests.py --name p_core_$${l}_self --list $(P_SELF) \
-	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/p_core_$${l}_self.json \
-	  -- $(BUILD)/p_core_$$l/Vtb_top {elf} || exit 1; done
+$(CORES): %: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_top tests
+	for l in fast slow; do python3 $(ROOT)/tools/run_tests.py --name $@_$$l --list $(REQUIRED) \
+	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/$@_$$l.json \
+	  -- python3 $(ROOT)/tools/cosim.py $(BUILD)/$@_$$l/Vtb_top $(SPIKE) '$(SPIKE_ARGS)' {elf} || exit 1; \
+	  python3 $(ROOT)/tools/run_tests.py --name $@_$${l}_self --list $(SELF_CHECK) \
+	  --tests $(TESTS_OUT) --jobs $(JOBS) --out $(BUILD)/results/$@_$${l}_self.json \
+	  -- $(BUILD)/$@_$$l/Vtb_top {elf} || exit 1; done
 
-# Each core gets programs that use all the extensions it has.
+# Random programs; the irq ones also run with random external interrupts.
 define RAND_RUN
 python3 $(ROOT)/tools/rand_run.py --seeds $(RAND_SEEDS) --out $(BUILD)/rand/$@ --jobs $(JOBS) \
-	  --march $(1) --priv $(3) --spike $(SPIKE) --spike-args '$(2)' --gcc-args '$(RAND_GCC)' $^
+	  --march $(ISA) --priv $(1) --spike $(SPIKE) --spike-args '$(SPIKE_ARGS)' --gcc-args '$(RAND_GCC)' $^
 endef
 
-rand: rand_e_core rand_p_core rand_irq_p_core
-rand_e_core: $(BUILD)/e_core_fast/Vtb_top $(BUILD)/e_core_slow/Vtb_top
-	$(call RAND_RUN,$(E_ISA),$(E_SPIKE),m)
-rand_p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top
-	$(call RAND_RUN,$(P_ISA),$(P_SPIKE),su)
-rand_irq_p_core: $(BUILD)/p_core_fast/Vtb_top $(BUILD)/p_core_slow/Vtb_top
-	$(call RAND_RUN,$(P_ISA),$(P_SPIKE),irq)
+rand: $(RAND)
+$(CORES:%=rand_%): rand_%: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_top
+	$(call RAND_RUN,su)
+$(CORES:%=rand_irq_%): rand_irq_%: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_top
+	$(call RAND_RUN,irq)
 
 $(BUILD)/synth/e_core.v: $(E_RTL)
 	@mkdir -p $(@D)

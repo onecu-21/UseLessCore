@@ -60,9 +60,9 @@ make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 5�
 make -C sim timing_e_core timing_p_core  # 가장 느린 경로 추정. `check`에는 들어 있지 않다
 ```
 
-코어별 필수 테스트 목록은 `tb/<코어>/required.list`에 있다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다. 모든 코어 테스트는 빠른 메모리(fast)와, 느리고 무작위로 멈추는 메모리(slow)에서 각각 실행한다.
+필수 테스트 목록은 `tb/required.list`이고 두 코어가 같이 쓴다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다. 모든 코어 테스트는 빠른 메모리(fast)와, 느리고 무작위로 멈추는 메모리(slow)에서 각각 실행한다.
 
-랜덤 테스트가 실패하면 시드가 출력된다. `make -C sim rand_p_core RAND_SEEDS=시드:1`(또는 `rand_e_core`)로 다시 실행할 수 있고, 프로그램은 `build/rand/` 아래에 남는다.
+랜덤 테스트가 실패하면 시드가 출력된다. `make -C sim rand_p_core RAND_SEEDS=시드:1`(또는 `rand_irq_p_core`, `rand_e_core`, `rand_irq_e_core`)로 다시 실행할 수 있고, 프로그램은 `build/rand/` 아래에 남는다.
 
 ## 현황 페이지
 

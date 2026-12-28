@@ -3,7 +3,7 @@ module tb_cexp;
   logic [15:0] c;
   logic [31:0] instr;
   logic illegal;
-  rv_cexp #(.EXT_D(1'b1)) u_dut (.c, .instr, .illegal);
+  rv_cexp u_dut (.c, .instr, .illegal);
   initial begin
     for (int i = 0; i < 65536; i++) begin
       c = 16'(i);

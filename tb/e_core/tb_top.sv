@@ -1,5 +1,6 @@
-// E-core testbench: core, arbiter and memory. +trace=FILE writes one line per
-// completed instruction for comparison with Spike.
+// E-core testbench. +trace=FILE writes one line per completed instruction for
+// comparison with Spike, and with +irq a line "I" where an interrupt is taken.
+// +stats prints cycle and instruction counts.
 module tb_top #(
     parameter int unsigned MEM_LATENCY = 1,
     parameter int unsigned MEM_STALL   = 0
@@ -10,63 +11,58 @@ module tb_top #(
     output logic        tohost_valid,
     output logic [63:0] tohost_data
 );
-  logic w_req_ready, w_rsp_valid;
-  logic i_req_valid, i_req_ready, i_rsp_valid;
+  logic i_req_valid, i_req_ready, i_rsp_valid, w_req_valid, w_req_ready, w_rsp_valid;
   logic d_req_valid, d_req_ready, d_req_we, d_rsp_valid;
-  logic [63:0] i_req_addr, d_req_addr, d_req_wdata;
+  logic [63:0] i_req_addr, w_req_addr, d_req_addr, d_req_wdata, rsp_rdata, mtime;
   logic [7:0] d_req_wstrb;
-  logic m_req_valid, m_req_ready, m_req_we, m_rsp_valid, m_rsp_err;
-  logic [63:0] m_req_addr, m_req_wdata, m_rsp_rdata;
-  logic [7:0] m_req_wstrb;
-  logic trace_valid, trace_rd_we;
-  logic [63:0] trace_pc, trace_rd_data;
+  logic irq_m_soft, irq_m_timer, irq_m_ext, irq_s_ext, irq_random, intr_taken;
+  logic [3:0] intr_cause;
+
+  rv_platform #(
+      .MEM_LATENCY(MEM_LATENCY), .MEM_STALL(MEM_STALL)
+  ) u_platform (
+      .clk, .rst_n,
+      .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
+      .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid,
+      .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
+      .rsp_rdata, .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
+      .irq_random, .intr_taken, .intr_cause, .tohost_addr, .tohost_valid, .tohost_data
+  );
+  logic trace_valid, trace_rvc, trace_rd_we, trace_rd_f, trace_wr;
+  logic [63:0] trace_pc, trace_wr_data;
   logic [31:0] trace_instr;
 
   e_core u_core (
-      .clk, .rst_n,
-      .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
-      .i_rsp_rdata(m_rsp_rdata), .i_rsp_err(m_rsp_err),
+      .clk, .rst_n, .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
+      .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid, .i_rsp_rdata(rsp_rdata),
+      .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid, .w_rsp_rdata(rsp_rdata),
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
-      .d_rsp_rdata(m_rsp_rdata), .d_rsp_err(m_rsp_err),
-      .trace_valid, .trace_pc, .trace_instr, .trace_rd_we, .trace_rd_data
+      .d_rsp_rdata(rsp_rdata),
+      .trace_valid, .trace_intr(intr_taken), .trace_cause(intr_cause), .trace_pc, .trace_instr,
+      .trace_rvc, .trace_rd_we, .trace_rd_f, .trace_wr, .trace_wr_data
   );
-
-  rv_mem_arb u_arb (
-      .clk, .rst_n,
-      .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
-      .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
-      .w_req_valid(1'b0), .w_req_ready, .w_req_addr('0), .w_rsp_valid,
-      .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid
-  );
-
-  rv_mem #(
-      .LATENCY(MEM_LATENCY), .STALL(MEM_STALL)
-  ) u_mem (
-      .clk, .rst_n,
-      .req_valid(m_req_valid), .req_ready(m_req_ready), .req_we(m_req_we), .req_addr(m_req_addr),
-      .req_wdata(m_req_wdata), .req_wstrb(m_req_wstrb),
-      .rsp_valid(m_rsp_valid), .rsp_rdata(m_rsp_rdata), .rsp_err(m_rsp_err)
-  );
-
-  assign tohost_valid = m_req_valid && m_req_ready && m_req_we && m_req_addr == tohost_addr;
-  always_comb begin
-    for (int b = 0; b < 8; b++) tohost_data[8*b+:8] = m_req_wstrb[b] ? m_req_wdata[8*b+:8] : 8'h00;
-  end
 
   int trace_fd = 0;
+  longint cycles = 0, instrs = 0;
   string trace_path;
   initial begin
     if ($value$plusargs("trace=%s", trace_path)) trace_fd = $fopen(trace_path, "w");
   end
   always_ff @(posedge clk) begin
+    cycles <= cycles + 1;
+    instrs <= instrs + longint'(trace_valid);
+    // The data of the instruction before, if it wrote a register
+    if (trace_fd != 0 && trace_wr) $fwrite(trace_fd, " %h\n", trace_wr_data);
+    if (trace_fd != 0 && irq_random && intr_taken) $fwrite(trace_fd, "I\n");
     if (trace_fd != 0 && trace_valid) begin
       if (trace_rd_we)
-        $fwrite(trace_fd, "%h %h x%0d %h\n", trace_pc, trace_instr, trace_instr[11:7], trace_rd_data);
-      else $fwrite(trace_fd, "%h %h\n", trace_pc, trace_instr);
+        $fwrite(trace_fd, "%h %s%h %s%0d", trace_pc, trace_rvc ? "c" : "", trace_instr,
+                trace_rd_f ? "f" : "x", trace_instr[11:7]);
+      else $fwrite(trace_fd, "%h %s%h\n", trace_pc, trace_rvc ? "c" : "", trace_instr);
     end
   end
-  final if (trace_fd != 0) $fclose(trace_fd);
-
-  logic unused;
-  assign unused = &{1'b0, w_req_ready, w_rsp_valid};  // no page table walker
+  final begin
+    if (trace_fd != 0) $fclose(trace_fd);
+    if ($test$plusargs("stats")) $display("cycles %0d instructions %0d", cycles, instrs);
+  end
 endmodule
