@@ -1,4 +1,4 @@
-# UseLessPCore
+# UseLessCore
 
 SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core.
 

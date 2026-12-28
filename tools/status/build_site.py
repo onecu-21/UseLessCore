@@ -120,7 +120,7 @@ def main():
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><meta http-equiv="refresh" content="60">
-<title>RV64 CPU 현황</title><style>
+<title>UseLessCore 현황</title><style>
 :root{{color-scheme:light dark;--bg:#f6f7f5;--fg:#1c2321;--mute:#5a6662;--line:#cfd6d2;--card:#fff;--acc:#0b6e5b}}
 @media(prefers-color-scheme:dark){{:root{{--bg:#131817;--fg:#e4eae7;--mute:#9aa8a3;--line:#33403c;--card:#1b2220;--acc:#4fc3a8}}}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,"Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}}
@@ -132,7 +132,7 @@ progress{{width:100%;height:.5rem;accent-color:var(--acc)}}.scroll{{overflow-x:a
 th,td{{text-align:left;padding:.5rem .75rem .5rem 0;border-bottom:1px solid var(--line);vertical-align:top}}th{{color:var(--mute);font-weight:600;white-space:nowrap}}td:first-child{{min-width:5rem}}
 code{{font-family:ui-monospace,Consolas,monospace;font-size:.9em}}details{{margin-top:2.5rem;border-top:1px solid var(--line);padding-top:1rem}}summary{{cursor:pointer;font-size:1.3rem;font-weight:700}}summary:focus-visible{{outline:2px solid var(--acc);outline-offset:4px}}
 </style></head><body><main>
-<h1>RV64 CPU 현황</h1><p class="mute">{html.escape(data["phase"])}</p>
+<h1>UseLessCore 현황</h1><p class="mute">{html.escape(data["phase"])}</p>
 <div class="cards">{"".join(cards)}</div>
 <h2>마일스톤</h2>{table(mile_head, esc(mile_rows))}
 <h2>스위트별 테스트</h2>{table(suite_head, esc(suite_rows))}
