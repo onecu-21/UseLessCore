@@ -446,6 +446,7 @@ module rv_ucache #(
   assign unused = &{1'b0, req_addr};
 
   assert property (@(posedge clk) disable iff (!rst_n) accept |-> req_addr[63:ADDR_W] == '0 && req_addr[2:0] == '0);
+  assert property (@(posedge clk) disable iff (!rst_n) init |-> !s1_valid);
   assert property (@(posedge clk) disable iff (!rst_n) s1_valid |-> $onehot0(hit_way) && $onehot0(ms_match));
   assert property (@(posedge clk) disable iff (!rst_n) s1_valid && ms_match != '0 |-> !hit);
   assert property (@(posedge clk) disable iff (!rst_n) m_rsp_valid |-> out_head != out_tail);

@@ -44,7 +44,7 @@ $(BENCH_OUT)/%/$(1): $(BENCH_LIB) $(wildcard $(BENCH_SRC)/$(1)/*)
 endef
 $(foreach b,$(BENCH_TESTS),$(eval $(call BENCH_RULE,$(b))))
 
-.PHONY: bench bench_programs bench_cosim bench_run
+.PHONY: bench bench_levels bench_programs bench_cosim bench_run
 bench: bench_cosim bench_run
 bench_programs: $(BENCH_ELF)
 
@@ -64,3 +64,9 @@ bench_run: $(foreach s,$(BENCH_SIMS),$(BUILD)/$(s)/Vtb_top)
 	$(MAKE) -s -j$(JOBS) bench_programs
 	python3 $(ROOT)/tools/bench.py $(BUILD)/results/bench.json $(JOBS) \
 	  $(foreach s,$(BENCH_SIMS),$(s)=$(BUILD)/$(s)/Vtb_top=$(BENCH_OUT)/run)
+
+LEVEL_SIMS := $(foreach m,none l2 soc,p_core_$(m))
+bench_levels: $(foreach s,$(LEVEL_SIMS),$(BUILD)/$(s)/Vtb_top)
+	$(MAKE) -s -j$(JOBS) bench_programs
+	python3 $(ROOT)/tools/bench.py $(BUILD)/results/bench_levels.json $(JOBS) \
+	  $(foreach s,$(LEVEL_SIMS),$(s)=$(BUILD)/$(s)/Vtb_top=$(BENCH_OUT)/run)

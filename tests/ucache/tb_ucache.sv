@@ -13,7 +13,7 @@ module tb_ucache;
   localparam int unsigned RESETS = 50;
   localparam logic [63:0] BASE = 64'h8000_0000;
 
-  logic clk = 0, rst_n = 0;
+  logic clk = 0, rst_n = 0, seeded = 0;
   always #5 clk = !clk;
 
   logic req_valid, req_ready, req_we, rsp_valid;
@@ -45,12 +45,15 @@ module tb_ucache;
         .m_rsp_valid(b_valid[l+1]), .m_rsp_rdata(b_rdata[l+1])
     );
     // RAMs start with anything in them. Tags of lines that exist do the most harm.
+    // The values follow from the seed.
     localparam int unsigned Sets = l == 0 ? 8 : 16;
     localparam int unsigned TagW = 40 - 6 - $clog2(Sets);
-    initial
+    initial begin
+      wait (seeded);
       for (int i = 0; i < Sets; i++)
         for (int w = 0; w < (l == 0 ? 2 : 4); w++)
           u_cache.u_tag.mem[i][w*(TagW+2)+:TagW+2] = {2'($urandom), TagW'(BASE[39:6] >> $clog2(Sets)) + TagW'(rnd(WORDS / 8 / Sets))};
+    end
   end
   logic err;
   rv_mem #(
@@ -97,6 +100,7 @@ module tb_ucache;
     if (!$value$plusargs("seed=%d", seed)) seed = 1;
     if (!$value$plusargs("n=%d", total)) total = 1000000;
     r = $urandom(seed);
+    seeded = 1;
     word = 0;
     for (int unsigned k = 0; k < RESETS; k++) begin
       rst_n = 0;

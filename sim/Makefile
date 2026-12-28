@@ -11,6 +11,8 @@
 #                           (RAND_SEEDS=first:count picks others)
 #   make -C sim bench       benchmarks on both cores, compared with Spike and
 #                           then measured (cycles and IPC)
+#   make -C sim bench_levels  the P-core with memory 80 cycles away: without L2
+#                           and L3, with L2, and with both
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
 #   make -C sim synth_p_core  the same for the P-core (about five minutes)
 #   make -C sim synth_memsys  the same for L2 and L3
@@ -41,6 +43,9 @@ MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1 -GL2_SETS=8 -GL2_WAYS=2 -GL3_SETS=16 -
 MEM_far  := -GMEM_LATENCY=20
 # 512 KiB L2 and 2 MiB L3, memory at a realistic distance
 MEM_soc  := -GMEM_LATENCY=80 -GL2_SETS=1024 -GL3_SETS=2048
+# The same without the L3, and without both, to see what each level gives
+MEM_l2   := -GMEM_LATENCY=80 -GL2_SETS=1024
+MEM_none := -GMEM_LATENCY=80
 
 # Both cores have the same ISA, pass the same tests, and are compared with the
 # same model.
