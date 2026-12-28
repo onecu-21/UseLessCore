@@ -51,6 +51,7 @@ make -C sim check      # 아래를 모두 실행
 make -C sim spike      # 공식 테스트 246개를 Spike에서 실행
 make -C sim selftest   # Verilator 하네스 자체 검사 (CPU 없음)
 make -C sim cexp       # 압축 명령 전부를 펼쳐서 GNU 어셈블러와 비교
+make -C sim ucache     # L2, L3 캐시에 무작위 접근
 make -C sim testfloat  # 부동소수점 연산기를 TestFloat와 비교
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
