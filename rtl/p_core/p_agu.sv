@@ -1,9 +1,12 @@
 // Address stage of one memory port.
 //
-// The address is computed in the execute stage, registered here, and checked:
-// translation, PMP, address range. It stays while its translation is missing
-// and holds back the port meanwhile. An access that crosses a page is checked
-// in two steps, page by page; the first failure counts.
+// The address is computed and checked in the execute stage: translation, PMP,
+// address range. There is no time to translate after the addition, so the page
+// of the base register is looked up while the lower 12 bits are added. If the
+// sum lies in another page, the access takes one more cycle. It stays while
+// its translation is missing and holds back the port meanwhile. An access that
+// crosses a page is checked in two steps, page by page; the first failure
+// counts.
 //
 // The port for loads also takes atomics. With STORES the port only gets plain
 // stores.
@@ -22,7 +25,7 @@ module p_agu
     input  flush_t       flush,
     input  rob_id_t      rob_head,
 
-    // Execute stage
+    // Execute stage. Everything stays the same while `hold` is high.
     input  logic         in_valid,
     input  mem_op_t      in_op,
     input  iq_tag_t      in_tag,
@@ -53,9 +56,12 @@ module p_agu
     output logic [63:3]  word2,      // the word after it, maybe in another page
     output exc_t         exc
 );
-  logic full, live, second, fresh;
-  mem_op_t op_q;
-  logic [63:0] va, a, pa, total;  // address of this step / of the access
+  logic live, second;
+  logic again;      // not the first cycle: the address comes from registers
+  logic other;      // the sum lies in another page than the base
+  logic other_q;    // that was so in the last cycle
+  logic [63:0] va, a, pa, total, va_q, a_q;  // va: address of this step, a: of the access
+  logic [12:0] low;
   logic [63:12] first;  // physical page of the first step
   logic bad, bad_pf;    // the first step failed
   logic [2:0] len;      // access size - 1
@@ -74,9 +80,14 @@ module p_agu
   endfunction
 
   assign total = in_base + {{52{in_op.imm[11]}}, in_op.imm};
-  assign live  = full && !killed(flush, tag.rob, rob_head);
+  assign low   = {1'b0, in_base[11:0]} + {1'b0, in_op.imm};
+  assign other = !again && low[12] != in_op.imm[11];
+  assign a     = again ? a_q : {in_base[63:12], low[11:0]};
+  assign va    = again ? va_q : {in_base[63:12], low[11:0]};
+  assign tag   = in_tag;
+  assign live  = in_valid && !killed(flush, tag.rob, rob_head);
   always_comb begin
-    op = op_q;
+    op = in_op;
     if (STORES) begin
       op.load   = 1'b0;
       op.store  = 1'b1;
@@ -86,25 +97,24 @@ module p_agu
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      full     <= 1'b0;
+      again    <= 1'b0;
       second   <= 1'b0;
-      fresh    <= 1'b0;
+      other_q  <= 1'b0;
       wf_valid <= 1'b0;
     end else begin
-      full   <= hold ? live : in_valid;
-      fresh  <= !hold;
-      second <= hold && (second || known);
+      again   <= hold && live;
+      other_q <= other;
+      second  <= hold && live && (second || known);
       if (!hold || tlb_flush) wf_valid <= 1'b0;
       else if (walked && (walk_pf || walk_af)) wf_valid <= 1'b1;
     end
   end
   always_ff @(posedge clk) begin
-    if (!hold) begin
-      op_q <= in_op;
-      tag  <= in_tag;
-      a    <= total;
-      va   <= total;
-    end else if (known && !second) va <= {a[63:12] + 1'b1, 12'b0};
+    if (!again) begin
+      a_q  <= total;
+      va_q <= total;
+    end
+    if (known && !second) va_q <= {a[63:12] + 1'b1, 12'b0};
     if (!second) begin
       first  <= pa[63:12];
       bad    <= pf || af;
@@ -145,18 +155,18 @@ module p_agu
   // accesses may cross any boundary. Page faults come first.
   assign bad_amo = op.atomic && odd;
   assign wf_hit  = wf_valid && wf_vpn == va[38:12];
-  assign known   = !xlate || !canonical(va[63:38]) || hit || wf_hit;
+  assign known   = !other && (!xlate || !canonical(va[63:38]) || hit || wf_hit);
   assign pf      = xlate && (!canonical(va[63:38]) || (hit ? perm : wf_hit && wf_pf));
   assign pa      = xlate ? {8'b0, ppn, va[11:0]} : va;
   assign io      = in_region(pa, IO_BASE, IO_SIZE);
   assign af      = bad_amo || !pmp_ok || !(io || in_region(pa, RAM_BASE, RAM_SIZE))
                 || (xlate && !hit) || (io && (op.atomic || odd));
   assign done     = known && (!split || second);
-  assign hold     = full && !done;
-  assign walk     = live && !known;
+  assign hold     = in_valid && !done;
+  assign walk     = live && !known && !other;
   assign walk_vpn = va[38:12];
 
-  assign try_  = full && fresh;
+  assign try_  = in_valid && (again ? other_q : !other);
   assign valid = live && done;
   assign fault = pf || af || (second && bad);
   assign addr  = {second ? first : pa[63:12], a[11:0]};
@@ -172,7 +182,7 @@ module p_agu
   end
 
   logic unused;
-  assign unused = &{1'b0, last, op_q, walk_ent};
+  assign unused = &{1'b0, last, walk_ent};
 
   assert property (@(posedge clk) disable iff (!rst_n)
                    in_valid |-> STORES == (in_op.store && !in_op.load));

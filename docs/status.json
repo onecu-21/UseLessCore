@@ -32,6 +32,7 @@
     {"id": "P12", "core": "P-core", "what": "4-wide로 넓히기", "state": "done"},
     {"id": "P13", "core": "P-core", "what": "클록: 4-wide로 길어진 경로 줄이기", "state": "done"},
     {"id": "P14", "core": "P-core", "what": "분기 방향 예측 표 5개", "state": "done"},
-    {"id": "P15", "core": "P-core", "what": "로드와 스토어 주소를 같은 클록에", "state": "done"}
+    {"id": "P15", "core": "P-core", "what": "로드와 스토어 주소를 같은 클록에", "state": "done"},
+    {"id": "P16", "core": "P-core", "what": "로드 지연 3클록", "state": "done"}
   ]
 }

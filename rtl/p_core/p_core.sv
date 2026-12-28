@@ -696,7 +696,9 @@ module p_core
   logic [1:0][63:0] m_addr;
   logic [1:0][63:3] m_word2;
   logic [1:0][38:12] m_walk_vpn;
-  exc_t [1:0] m_exc;
+  exc_t [1:0] m_exc, mq_exc;
+  logic [1:0] m_end, mq_end;  // has a fault or is a complete store
+  rob_id_t [1:0] mq_rob;
   logic m_has_data, sd_done;
   rob_id_t sd_done_rob;
   logic [$clog2(DW+1)-1:0] cmt_loads, cmt_stores;
@@ -711,7 +713,7 @@ module p_core
         .STORES(m == 1), .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE), .IO_BASE(IO_BASE), .IO_SIZE(IO_SIZE)
     ) u_agu (
         .clk, .rst_n, .flush, .rob_head,
-        .in_valid(x_live[MP+m]), .in_op(x_mem[m]), .in_tag(x_tag[MP+m]), .in_base(x_a[MP+m]),
+        .in_valid(x_valid[MP+m]), .in_op(x_mem[m]), .in_tag(x_tag[MP+m]), .in_base(x_a[MP+m]),
         .hold(m_hold[m]),
         .xlate(d_xlate), .prv(data_prv), .sum, .mxr, .pmp, .tlb_flush,
         .walk(m_walk[m]), .walk_vpn(m_walk_vpn[m]), .walked(d_walked), .walk_ent, .walk_pf, .walk_af,
@@ -719,6 +721,17 @@ module p_core
         .io(m_io[m]), .addr(m_addr[m]), .word2(m_word2[m]), .exc(m_exc[m])
     );
   end
+  // Faults and complete stores reach the reorder buffer one cycle later.
+  assign m_end = {m_go[1] && (m_fault[1] || m_has_data), m_go[0] && m_fault[0]};
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) mq_end <= '0;
+    else mq_end <= m_end;
+  end
+  always_ff @(posedge clk) begin
+    mq_exc <= m_exc;
+    for (int m = 0; m < 2; m++) mq_rob[m] <= m_tag[m].rob;
+  end
+
   assign d_walk     = m_walk != '0;
   assign d_walk_vpn = m_walk[0] ? m_walk_vpn[0] : m_walk_vpn[1];
 
@@ -799,7 +812,8 @@ module p_core
     cand[0].rob   = x_tag[0].rob;
     cand[0].cause = b_exc ? CAUSE_FETCH_MISALIGNED : CAUSE_ILLEGAL;
     cand[0].tval  = b_exc ? b_target : {32'b0, b.instr};
-    cand[2:1]     = m_exc;
+    cand[2:1]     = mq_exc;
+    for (int m = 0; m < 2; m++) cand[1+m].valid = mq_end[m] && mq_exc[m].valid && !killed(flush, mq_rob[m], rob_head);
 
     cand[3]       = exc;
     if (killed(flush, exc.rob, rob_head)) cand[3].valid = 1'b0;
@@ -935,8 +949,8 @@ module p_core
       else rob_tail <= rob_tail + rob_id_t'(uq_pop);
 
       for (int p = 0; p < MP; p++) if (e_live[p]) done[e_tag[p].rob[RobW-1:0]] <= 1'b1;
-      if (m_go[0] && m_fault[0]) done[m_tag[0].rob[RobW-1:0]] <= 1'b1;
-      if (m_go[1] && (m_fault[1] || m_has_data)) done[m_tag[1].rob[RobW-1:0]] <= 1'b1;
+      for (int m = 0; m < 2; m++)
+        if (mq_end[m] && !killed(flush, mq_rob[m], rob_head)) done[mq_rob[m][RobW-1:0]] <= 1'b1;
       if (sd_done) done[sd_done_rob[RobW-1:0]] <= 1'b1;
       if (wb_valid) done[wb_rob[RobW-1:0]] <= 1'b1;
       if (fp_live) done[fp_tag.rob[RobW-1:0]] <= 1'b1;
