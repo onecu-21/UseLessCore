@@ -62,8 +62,10 @@ module p_fpu
     if (div_start) div_tag <= tag;
   end
 
+  logic need_prod;
+  logic [52:0] man_a, man_b;
   rv_fpu u_fpu (
-      .clk, .instr(op.instr), .rm(op.rm), .a, .b, .c, .result(pipe_data), .flags(pipe_flags)
+      .clk, .hold(1'b0), .prod_in('0), .need_prod, .man_a, .man_b, .instr(op.instr), .rm(op.rm), .a, .b, .c, .result(pipe_data), .flags(pipe_flags)
   );
   rv_fdiv u_fdiv (
       .clk, .rst_n, .start(div_start), .kill(killed(flush, div_tag.rob, rob_head)),
@@ -78,5 +80,5 @@ module p_fpu
   assign res_flags = is_div[5] ? div_flags : pipe_flags;
 
   logic unused;
-  assign unused = &{1'b0, is_div[3:1]};
+  assign unused = &{1'b0, is_div[3:1], need_prod, man_a, man_b};
 endmodule

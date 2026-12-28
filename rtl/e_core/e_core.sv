@@ -377,15 +377,16 @@ module e_core
   logic mul_done, div_busy, div_done, fdiv_done, fp_done, x_go;
   logic [63:0] mul_result, div_result, fpu_result, fdiv_result;
   logic [2:0] x_rm;
-  logic [5:1] fpu_run;
+  logic fpu_done;
   fflags_t fpu_flags, fdiv_flags, m_flags;
 
   assign x_go = x_fire && !x_exc;
   assign x_rm = x.dec.fp_dyn ? frm : x.instr[14:12];
-  e_mul u_mul (
+  e_fpu u_fpu (
       .clk, .rst_n,
-      .start(x_go && x.dec.mul), .op(x.instr[13:12]), .w(x.dec.alu_w), .a(x_rs1), .b(x_rs2),
-      .done(mul_done), .result(mul_result)
+      .mul_start(x_go && x.dec.mul), .fp_start(x_go && x.dec.fp && !x.dec.fp_div),
+      .mul_w(x.dec.alu_w), .instr(x.instr), .rm(x_rm), .a(x_rs1), .b(x_rs2), .c(x_rs3),
+      .mul_done, .mul_result, .fp_done(fpu_done), .fp_result(fpu_result), .fp_flags(fpu_flags)
   );
   rv_div #(
       .BITS(1)
@@ -395,10 +396,6 @@ module e_core
       .a(x_rs1), .b(x_rs2),
       .busy(div_busy), .done(div_done), .take(1'b1), .result(div_result)
   );
-  rv_fpu u_fpu (
-      .clk, .instr(x.instr), .rm(x_rm), .a(x_rs1), .b(x_rs2), .c(x_rs3),
-      .result(fpu_result), .flags(fpu_flags)
-  );
   rv_fdiv #(
       .STEPS(1)
   ) u_fdiv (
@@ -406,11 +403,7 @@ module e_core
       .d(x.instr[25]), .rm(x_rm), .a(x_rs1), .b(x_rs2),
       .busy(fdiv_busy), .done(fdiv_done), .take(1'b1), .result(fdiv_result), .flags(fdiv_flags)
   );
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) fpu_run <= '0;
-    else fpu_run <= {fpu_run[4:1], x_go && x.dec.fp && !x.dec.fp_div};
-  end
-  assign fp_done = m.dec.fp_div ? fdiv_done : fpu_run[5];
+  assign fp_done = m.dec.fp_div ? fdiv_done : fpu_done;
 
   // Everything fetched so far may be stale after these.
   assign m_resync = m.dec.fence_i || m.dec.sfence

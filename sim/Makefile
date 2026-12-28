@@ -48,7 +48,7 @@ CORES      := e_core p_core
 SHARED_RTL := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv \
                 rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv \
                 rv_ram.sv rv_cache.sv)
-E_RTL      := $(SHARED_RTL) $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_core.sv)
+E_RTL      := $(SHARED_RTL) $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_fpu.sv e_core.sv)
 P_RTL      := $(SHARED_RTL) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_dcache.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
@@ -92,11 +92,14 @@ spike: tests
 
 # The floating-point units alone, against Berkeley TestFloat
 FPU_CASES ?= 1000000
-$(BUILD)/fpu/Vtb_fpu: $(addprefix $(ROOT)/rtl/shared/,rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv) $(ROOT)/tests/fpu/tb_fpu.sv $(ROOT)/tests/fpu/fpu_main.cpp
-	verilator --cc --exe --build -j $(JOBS) -Wall -Wno-SYNCASYNCNET -O3 -CFLAGS "-O2 -std=c++17" --top-module tb_fpu --Mdir $(@D) $^
+FPU_SRC   := $(addprefix $(ROOT)/rtl/,shared/rv_fp_pkg.sv shared/rv_fpu.sv shared/rv_fdiv.sv e_core/e_mul.sv e_core/e_fpu.sv)
+FPU_UNITS := e_core p_core
+$(FPU_UNITS:%=$(BUILD)/fpu_%/Vtb_fpu): $(BUILD)/fpu_%/Vtb_fpu: $(FPU_SRC) $(ROOT)/tests/fpu/tb_fpu.sv $(ROOT)/tests/fpu/fpu_main.cpp
+	verilator --cc --exe --build -j $(JOBS) --assert -Wall -Wno-SYNCASYNCNET -O3 -CFLAGS "-O2 -std=c++17" --top-module tb_fpu \
+	  -GE_CORE=1\'b$(if $(filter e_core,$*),1,0) --Mdir $(@D) $^
 
-testfloat: $(BUILD)/fpu/Vtb_fpu
-	python3 $(ROOT)/tests/fpu/run.py $< $(TESTFLOAT) $(JOBS) $(FPU_CASES)
+testfloat: $(FPU_UNITS:%=$(BUILD)/fpu_%/Vtb_fpu)
+	for u in $^; do echo $$u; python3 $(ROOT)/tests/fpu/run.py $$u $(TESTFLOAT) $(JOBS) $(FPU_CASES) || exit 1; done
 
 # Every compressed instruction, checked with the GNU tools
 $(BUILD)/cexp/Vtb_cexp: $(ROOT)/rtl/shared/rv_cexp.sv $(ROOT)/tests/cexp/tb_cexp.sv
@@ -159,4 +162,4 @@ timing_e_core timing_p_core: timing_%: $(BUILD)/synth/%.v
 	@grep -h 'Chip area\|Start-point' $(BUILD)/synth/$*_timing.log | tail -2
 
 clean:
-	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/cexp $(BUILD)/fpu $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/rand $(BUILD)/synth
+	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/cexp $(BUILD)/fpu $(BUILD)/fpu_* $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/rand $(BUILD)/synth

@@ -9,10 +9,22 @@
 //
 // All operations that round share the last two stages. The others put their
 // result in `sp` and pass through.
+//
+// With SERIAL_MUL the product comes from a multiplier outside, which may take
+// several cycles. It starts together with an operation that raises need_prod,
+// `hold` keeps that operation in stage 1, and prod_in has to be there in the
+// cycle after `hold` falls.
 module rv_fpu
   import rv_fp_pkg::*;
-(
+#(
+    parameter bit SERIAL_MUL = 1'b0
+) (
     input  logic        clk,
+    input  logic         hold,
+    input  logic [105:0] prod_in,
+    output logic         need_prod,
+    output logic [52:0]  man_a,     // factors, in the cycle of the operands
+    output logic [52:0]  man_b,
     input  logic [31:0] instr,  // selects the operation
     input  logic [2:0]  rm,     // resolved rounding mode
     input  logic [63:0] a,      // rs1, an integer for moves and conversions from one
@@ -24,6 +36,7 @@ module rv_fpu
   // ------------------------------------------------------------------ stage 1
   typedef struct packed {
     logic fma;       // also addition and multiplication
+    logic add;
     logic neg_p;     // negate the product
     logic neg_c;
     logic sgnj;
@@ -52,6 +65,7 @@ module rv_fpu
   always_comb begin
     op             = '0;
     op.fma         = !is_op || add || mul;
+    op.add         = add;
     op.neg_p       = !is_op && instr[3];
     op.neg_c       = is_op ? add && funct5[0] : instr[2];
     op.sgnj        = is_op && funct5 == 5'b00100;
@@ -76,7 +90,10 @@ module rv_fpu
   assign ub = unpack(b, src_d);
   logic [63:0] a1_raw, b1_raw;
   assign one = '{sign: 1'b0, exp: '0, man: {1'b1, 52'b0}, default: '0};
-  always_ff @(posedge clk) begin
+  assign need_prod = op.fma && !add;
+  assign man_a     = ua.man;
+  assign man_b     = ub.man;
+  always_ff @(posedge clk) if (!hold) begin
     op1    <= op;
     a1     <= ua;
     a1_raw <= a;
@@ -131,7 +148,7 @@ module rv_fpu
     for (int i = 52; i >= 0; i--) if (c1.man[i]) c_tz = 6'(i);
   end
 
-  logic [105:0] prod2;
+  logic [105:0] prod2, prod_q;
   logic [63:0] x2;  // magnitude of an integer
   logic x2_neg;
 
@@ -158,7 +175,7 @@ module rv_fpu
     align2    <= align;
     c_lost2   <= !c1.zero && align > 8'(SumW - 53) + 8'(c_tz);
     sum_exp2  <= c_top ? 14'(c1.exp) : exp_p;
-    prod2     <= a1.man * b1.man;
+    if (!SERIAL_MUL) prod_q <= a1.man * b1.man;
     x2        <= x_neg ? -x_ext : x_ext;
     x2_neg    <= x_neg;
 
@@ -202,6 +219,9 @@ module rv_fpu
       if (!op1.d) sp2_bits <= box('0);
     end
   end
+
+  // A sum is x * 1 + y, which needs no multiplier.
+  assign prod2 = !SERIAL_MUL ? prod_q : op2.add ? {1'b0, a2.man, 52'b0} : prod_in;
 
   // ------------------------------------------------------------------ stage 3
   // Both differences are calculated, and the one that is not negative is used.
@@ -317,5 +337,5 @@ module rv_fpu
   end
 
   logic unused;
-  assign unused = &{1'b0, instr, op1, op2, op3, op4, b1, a2, c2, sum_neg[SumW]};
+  assign unused = &{1'b0, instr, prod_in, prod_q, op1, op2, op3, op4, b1, a2, c2, sum_neg[SumW]};
 endmodule

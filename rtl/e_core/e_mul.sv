@@ -2,8 +2,11 @@
 //
 // Takes 64/BITS cycles, half of that for MULW, and one more for a negative
 // second operand of MULH. `done` is high for one cycle. BITS must divide 32.
+//
+// `product` is complete one cycle after `more` falls, and stays until the next
+// start. After a short operation (w) it is 32 places too far up.
 module e_mul #(
-    parameter int unsigned BITS = 8
+    parameter int unsigned BITS = 16
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -12,6 +15,8 @@ module e_mul #(
     input  logic        w,
     input  logic [63:0] a,
     input  logic [63:0] b,
+    output logic        more,    // this is not the last step
+    output logic [127:0] product,
     output logic        done,
     output logic [63:0] result
 );
@@ -61,6 +66,8 @@ module e_mul #(
     end
   end
 
+  assign more    = run && steps != CntW'(1);
+  assign product = {acc[63:0], lo};
   always_comb begin
     result = lo;
     if (high) result = acc[63:0];

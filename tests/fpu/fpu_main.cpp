@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
       printf("%s rm %d: %016lx %016lx %016lx gives %016lx %02x, expected %016lx %02x\n", argv[1], rm,
              k.x[0], k.x[1], k.x[2], got, flags, k.want, k.flags);
   };
-  t.rst_n = 0; t.div_start = 0; tick(); t.rst_n = 1;
+  t.rst_n = 0; t.div_start = 0; t.start = 0; tick(); t.rst_n = 1;
   t.instr = op.instr; t.rm = rm;
   Case k, pipe[5];
   if (op.div) {
@@ -100,6 +100,14 @@ int main(int argc, char** argv) {
       for (int i = 0; !t.div_done; i++) { tick(); if (i > 200) return puts("division hangs"), 1; }
       check(k, t.div_result, t.div_flags);
       tick();
+    }
+  } else if (t.serial) {
+    while (next(k, op)) {
+      t.a = k.x[0]; t.b = k.x[1]; t.c = k.x[2]; t.instr = k.instr; t.start = 1;
+      tick();
+      t.start = 0; t.a = ~k.x[0]; t.b = ~k.x[1]; t.c = ~k.x[2]; t.instr = ~k.instr;
+      for (int i = 0; !t.done; i++) { tick(); if (i > 20) return puts("the unit hangs"), 1; }
+      check(k, t.result, t.flags);
     }
   } else {
     bool more = true, full[5] = {};
