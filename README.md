@@ -72,3 +72,16 @@ tools/status/serve.sh                # http://127.0.0.1:8064, 터널이 설정�
 ```
 
 웹 서버는 `build/site`만 공개한다. 저장소 파일은 공개되지 않는다.
+
+## 라이선스
+
+소스는 공개하지만 오픈소스는 아니다(source-available). Copyright (c) 2026 Jiho Kim, [PolyForm Strict License 1.0.0](LICENSE.md): 비상업 목적으로 읽고 실행할 수 있다. 상업적 사용, 수정, 재배포는 허용하지 않는다. 다른 조건이 필요하면 저작권자에게 문의한다.
+
+This project is source-available, not open source. You may read and run it for noncommercial purposes under the [PolyForm Strict License 1.0.0](LICENSE.md). Commercial use, changes and redistribution are not permitted.
+
+다음은 이 라이선스의 대상이 아니다.
+
+- `third_party/`의 서브모듈: riscv-tests와 CoreMark. 각자의 라이선스를 따른다. 이 저장소에는 링크만 있다.
+- `tools/spike-*.patch`: Spike(riscv-isa-sim)의 수정본이므로 Spike의 BSD 3-Clause 라이선스를 따른다.
+
+COREMARK는 EEMBC의 상표다. 이 저장소의 CoreMark 수치는 시뮬레이션에서 잰 반복당 클록 수이고, 공식 CoreMark 점수가 아니다.
