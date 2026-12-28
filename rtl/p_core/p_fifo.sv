@@ -27,19 +27,22 @@ module p_fifo #(
   ptr_t head, tail, at;
   cnt_t count, count_n;
 
-  // The new items without gaps
+  // The new items without gaps. rank[k] is the number of items up to slot k,
+  // counted in a tree.
   logic [InW:0] n;
+  logic [IN-1:0][InW:0] rank;
   logic [IN-1:0][W-1:0] item;
   logic [IN-1:0][PtrW-1:0] to;
   always_comb begin
-    n    = '0;
-    item = push_data;
-    for (int k = 0; k < IN; k++) begin
-      to[k] = tail + ptr_t'(k);
-      if (push[k]) begin
-        item[n[InW-1:0]] = push_data[k];
-        n                = n + 1'b1;
-      end
+    for (int k = 0; k < IN; k++) rank[k] = (InW + 1)'(push[k]);
+    for (int l = 1; l < IN; l = l * 2)
+      for (int k = 0; k < IN; k++) if ((k & l) != 0) rank[k] = rank[k] + rank[(k&~(l-1))-1];
+    n    = rank[IN-1];
+    item = '0;
+    for (int j = 0; j < IN; j++) begin
+      to[j] = tail + ptr_t'(j);
+      for (int k = j; k < IN; k++)
+        if (push[k] && rank[k] == (InW + 1)'(j + 1)) item[j] = item[j] | push_data[k];
     end
   end
 

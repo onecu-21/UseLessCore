@@ -47,7 +47,6 @@ module p_bpred
     logic [63:1]        target;
   } btb_t;
 
-  logic [BTB_WAYS-1:0][BTB_SETS-1:0] btb_valid;
   btb_t [BTB_WAYS-1:0] btb_q;
   logic [BTB_WAYS-1:0] match, btb_we;
   way_t next_way, try_;
@@ -64,7 +63,7 @@ module p_bpred
         .we(btb_we[w]), .waddr(train.pc[BLK+:SetW]),
         .wdata({train.pc[BLK+SetW+:BtbTagW], train.pc[BLK-1:1], train.kind, train.target})
     );
-    assign match[w] = btb_valid[w][block[BLK+:SetW]] && btb_q[w].tag == block[BLK+SetW+:BtbTagW];
+    assign match[w] = btb_q[w].tag == block[BLK+SetW+:BtbTagW];
   end
   // Round robin, but not over a jump of the same block
   always_comb begin
@@ -78,11 +77,9 @@ module p_bpred
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      btb_valid <= '0;
-      next_way  <= '0;
+      next_way <= '0;
     end else begin
       next_way <= next_way + 1'b1;
-      for (int w = 0; w < BTB_WAYS; w++) if (btb_we[w]) btb_valid[w][train.pc[BLK+:SetW]] <= 1'b1;
     end
   end
 
@@ -167,7 +164,8 @@ module p_bpred
 
   // -------------------------------------------------------------- prediction
   logic [BTB_WAYS-1:0] go;
-  way_t sel;
+  logic [BTB_WAYS-1:0] sel;                   // the first taken one
+  logic [BTB_WAYS-1:0][BTB_WAYS-1:0] before_;  // before_[v][w]: v comes first
   always_comb begin
     for (int w = 0; w < BTB_WAYS; w++) begin
       way[w].hit        = match[w] && btb_q[w].slot >= first && !off;
@@ -187,16 +185,31 @@ module p_bpred
       end
       go[w] = way[w].hit && (way[w].kind != BR_COND || dir_taken(way[w].dir));
     end
-    sel    = '0;
-    for (int w = 1; w < BTB_WAYS; w++)
-      if (go[w] && (!go[sel] || way[w].slot < way[sel].slot)) sel = way_t'(w);
-    taken  = go != '0;
-    last   = taken ? way[sel].slot : '1;
-    kind   = way[sel].kind;
-    target = btb_q[sel].target;
+    for (int v = 0; v < BTB_WAYS; v++)
+      for (int w = 0; w < BTB_WAYS; w++)
+        before_[v][w] = btb_q[v].slot < btb_q[w].slot || (btb_q[v].slot == btb_q[w].slot && v < w);
+    sel       = go;
+    last      = '0;
+    kind      = br_kind_e'('0);
+    target    = '0;
     not_taken = '0;
-    for (int w = 0; w < BTB_WAYS; w++)
-      if (way[w].hit && !go[w] && (!taken || way[w].slot < last)) not_taken = not_taken + 1'b1;
+    for (int w = 0; w < BTB_WAYS; w++) begin
+      for (int v = 0; v < BTB_WAYS; v++) if (go[v] && before_[v][w]) sel[w] = 1'b0;
+      if (sel[w]) begin
+        last   = last | btb_q[w].slot;
+        kind   = br_kind_e'(kind | btb_q[w].kind);
+        target = target | btb_q[w].target;
+      end
+    end
+    taken = go != '0;
+    if (!taken) last = '1;
+    for (int w = 0; w < BTB_WAYS; w++) begin
+      logic passed;
+      passed = way[w].hit && !go[w];
+      for (int v = 0; v < BTB_WAYS; v++)
+        if (go[v] && btb_q[v].slot <= btb_q[w].slot) passed = 1'b0;
+      not_taken = not_taken + ($clog2(BTB_WAYS) + 1)'(passed);
+    end
   end
 
   logic unused;

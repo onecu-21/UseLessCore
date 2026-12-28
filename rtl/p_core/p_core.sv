@@ -809,8 +809,33 @@ module p_core
 
   // -------------------------------------------------------------- exceptions
   // Only the oldest pending exception matters; it is taken at commit.
-  exc_t exc, exc_n;
+  exc_t exc, exc_n, d_exc;
   exc_t [1:0] cand;
+
+  // Known at dispatch, and so younger than anything in flight
+  always_comb begin
+    d_exc = '0;
+    for (int i = 0; i < DW; i++) begin
+      if (go[i] && is_exc[i] && !d_exc.valid) begin
+        d_exc.valid = 1'b1;
+        d_exc.rob   = rob_id[i];
+        d_exc.intr  = i == 0 && irq_go;
+        d_exc.tval  = '0;
+        if (i == 0 && irq_go) d_exc.cause = irq_cause;
+        else if (u[i].fetch_err) begin
+          d_exc.cause = u[i].page_fault ? CAUSE_FETCH_PAGE : CAUSE_FETCH_ACCESS;
+          d_exc.tval  = u[i].pc + (u[i].err_second ? 64'd2 : 64'd0);
+        end else if (u[i].dec.illegal || (i == 0 && sys_bad)) begin
+          d_exc.cause = CAUSE_ILLEGAL;
+          d_exc.tval  = u[i].rvc ? {48'b0, u[i].raw} : {32'b0, u[i].instr};
+        end else if (u[i].dec.ebreak) begin
+          d_exc.cause = CAUSE_BREAKPOINT;
+          d_exc.tval  = u[i].pc;
+        end else d_exc.cause = CAUSE_ECALL_U | {2'b00, prv};
+      end
+    end
+  end
+
   always_comb begin
     cand          = '0;
     cand[0].valid = x_live[0] && (b_exc || (b.dec.csr && csr_illegal));
@@ -829,26 +854,7 @@ module p_core
     for (int i = 0; i < 2; i++)
       if (cand[i].valid && (!exc_n.valid || younger(exc_n.rob, cand[i].rob, rob_head)))
         exc_n = cand[i];
-    // Exceptions known at dispatch are younger than anything in flight.
-    for (int i = 0; i < DW; i++) begin
-      if (go[i] && is_exc[i] && !exc_n.valid) begin
-        exc_n.valid = 1'b1;
-        exc_n.rob   = rob_id[i];
-        exc_n.intr  = i == 0 && irq_go;
-        exc_n.tval  = '0;
-        if (i == 0 && irq_go) exc_n.cause = irq_cause;
-        else if (u[i].fetch_err) begin
-          exc_n.cause = u[i].page_fault ? CAUSE_FETCH_PAGE : CAUSE_FETCH_ACCESS;
-          exc_n.tval  = u[i].pc + (u[i].err_second ? 64'd2 : 64'd0);
-        end else if (u[i].dec.illegal || (i == 0 && sys_bad)) begin
-          exc_n.cause = CAUSE_ILLEGAL;
-          exc_n.tval  = u[i].rvc ? {48'b0, u[i].raw} : {32'b0, u[i].instr};
-        end else if (u[i].dec.ebreak) begin
-          exc_n.cause = CAUSE_BREAKPOINT;
-          exc_n.tval  = u[i].pc;
-        end else exc_n.cause = CAUSE_ECALL_U | {2'b00, prv};
-      end
-    end
+    if (d_exc.valid && !exc_n.valid) exc_n = d_exc;
   end
 
   // ------------------------------------------------------- reorder buffer

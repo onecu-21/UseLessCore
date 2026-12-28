@@ -48,9 +48,9 @@ module tb_top #(
   always_ff @(posedge clk) begin
     cycles <= cycles + 1;
     instrs <= instrs + longint'($countones(u_core.c_valid));
-    if (trace_fd != 0 && irq_random && intr_taken) $fwrite(trace_fd, "I\n");
+    if (rst_n && trace_fd != 0 && irq_random && intr_taken) $fwrite(trace_fd, "I\n");
     for (int i = 0; i < p_pkg::DW; i++) begin
-      if (trace_fd != 0 && u_core.c_valid[i]) begin
+      if (rst_n && trace_fd != 0 && u_core.c_valid[i]) begin
         if (u_core.c_we[i])
           $fwrite(trace_fd, "%h %s%h %s%0d %h\n", u_core.c_ent[i].pc,
                   u_core.c_ent[i].rvc ? "c" : "", u_core.c_ent[i].instr,

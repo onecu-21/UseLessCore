@@ -51,18 +51,18 @@ module p_iq
     for (int k = 0; k < WAKES; k++) if (v[k] && w[k] == p) woken = 1'b1;
   endfunction
 
-  // Number of members of a set, but at most 3
-  function automatic logic [1:0] count3(input logic [DEPTH-1:0] set);
-    logic [31:0][1:0] n;
-    logic [2:0] s;
+  // The sizes of two sets together. Bit k of a size says that there are more
+  // than k members.
+  function automatic logic [DW-1:0] add(input logic [DW-1:0] a, input logic [DW-1:0] b);
+    add = a | b;
+    for (int k = 1; k < DW; k++) for (int j = 0; j < k; j++) add[k] = add[k] || (a[j] && b[k-1-j]);
+  endfunction
+
+  function automatic logic [DW-1:0] size(input logic [DEPTH-1:0] set);
+    logic [31:0][DW-1:0] n;
     n = '0;
-    for (int i = 0; i < DEPTH; i++) n[i] = {1'b0, set[i]};
-    for (int l = 16; l > 0; l = l / 2) begin
-      for (int i = 0; i < l; i++) begin
-        s    = {1'b0, n[2*i]} + {1'b0, n[2*i+1]};
-        n[i] = s[2] ? 2'd3 : s[1:0];
-      end
-    end
+    for (int i = 0; i < DEPTH; i++) n[i][0] = set[i];
+    for (int l = 16; l > 0; l = l / 2) for (int i = 0; i < l; i++) n[i] = add(n[2*i], n[2*i+1]);
     return n[0];
   endfunction
 
@@ -71,9 +71,11 @@ module p_iq
                                               input logic [DEPTH-1:0][DEPTH-1:0] old,
                                               input logic [1:0] rank);
     logic [DEPTH-1:0] before_;
+    logic [DW-1:0] n;
     for (int i = 0; i < DEPTH; i++) begin
       for (int j = 0; j < DEPTH; j++) before_[j] = set[j] && old[j][i];
-      ranked[i] = set[i] && (rank == 2'd0 ? before_ == '0 : count3(before_) == rank);
+      n = size(before_);
+      ranked[i] = set[i] && !n[rank] && (rank == 2'd0 || n[rank-2'd1]);
     end
   endfunction
 
@@ -122,24 +124,24 @@ module p_iq
   end
 
   // The lowest free entries, one for each slot
-  logic [DEPTH:0][$clog2(DW+1)-1:0] below;  // free entries below, at most DW
+  logic [DEPTH-1:0][DW-1:0] upto;  // number of free entries up to each, as in size()
   always_comb begin
-    below = '0;
-    free  = '0;
-    for (int i = 0; i < DEPTH; i++) begin
-      below[i+1] = below[i];
-      if (!valid[i] && below[i] != ($clog2(DW + 1))'(DW)) begin
-        below[i+1] = below[i] + 1'b1;
-        for (int k = 0; k < DW; k++) free[k][i] = below[i] == ($clog2(DW + 1))'(k);
-      end
-    end
+    upto = '0;
+    free = '0;
+    for (int i = 0; i < DEPTH; i++) upto[i][0] = !valid[i];
+    for (int l = 1; l < DEPTH; l = l * 2)
+      for (int i = 0; i < DEPTH; i++) if ((i & l) != 0) upto[i] = add(upto[i], upto[(i&~(l-1))-1]);
+    for (int i = 0; i < DEPTH; i++)
+      for (int k = 0; k < DW; k++)
+        free[k][i] = !valid[i] && upto[i][k] && (k == DW - 1 || !upto[i][(k+1)%DW])
+                  && (k != DW - 1 || i == 0 || !upto[(i+DEPTH-1)%DEPTH][DW-1]);
   end
   always_comb begin
     for (int k = 0; k < DW; k++) enq[k] = enq_valid[k] ? free[k] : '0;
     new_ = '0;
     for (int k = 0; k < DW; k++) new_ |= enq[k];
   end
-  assign room = below[DEPTH] == ($clog2(DW + 1))'(DW);
+  assign room = upto[DEPTH-1][DW-1];
 
   always_comb begin
     valid_n = valid;
@@ -185,6 +187,15 @@ module p_iq
     end
   end
 
+  // Every instruction gets one entry of its own. Twice in the queue, it would
+  // run twice, which rarely changes a result.
+  for (genvar k = 0; k < DW; k++) begin : g_once
+    assert property (@(posedge clk) disable iff (!rst_n)
+                     enq_valid[k] |-> $onehot(enq[k]) && (enq[k] & valid) == '0);
+    for (genvar j = 0; j < k; j++) begin : g_pair
+      assert property (@(posedge clk) disable iff (!rst_n) (enq[k] & enq[j]) == '0);
+    end
+  end
   if (PORTS == 3) begin : g_check
     assert property (@(posedge clk) disable iff (!rst_n)
                      (pick[0] & pick[1]) == '0 && (pick[0] & pick[2]) == '0 && (pick[1] & pick[2]) == '0);

@@ -44,20 +44,26 @@ module p_align
   assign parcel = b.data;
 
   logic [FETCH_W-1:0] short_, second, ends, emit;
-  logic more, keep;  // in the loop: parcel k continues an instruction / at the end
+  // Whether an instruction goes on after parcel k depends on whether one went
+  // on before it. pre[k] holds both answers, first for a single parcel and
+  // then, combined in a tree, for all parcels up to k.
+  logic [FETCH_W-1:0][1:0] pre;
+  logic [FETCH_W-1:0] in_path, more;  // more[k]: parcel k continues an instruction
+  logic keep;                         // the last one is not complete
   always_comb begin
-    more   = half_valid;
-    second = '0;
-    ends   = '0;
     for (int k = 0; k < FETCH_W; k++) begin
-      short_[k] = rvc_en && parcel[k][1:0] != 2'b11;
-      if (slot_t'(k) >= b.first && slot_t'(k) <= b.last) begin
-        second[k] = more;
-        ends[k]   = more || short_[k];
-        more      = !ends[k];
-      end
+      short_[k]  = rvc_en && parcel[k][1:0] != 2'b11;
+      in_path[k] = slot_t'(k) >= b.first && slot_t'(k) <= b.last;
+      pre[k]     = in_path[k] ? {1'b0, !short_[k]} : 2'b10;
     end
-    keep = more;
+    for (int l = 1; l < FETCH_W; l = l * 2)
+      for (int k = 0; k < FETCH_W; k++)
+        if ((k & l) != 0) pre[k] = {pre[k][pre[(k&~(l-1))-1][1]], pre[k][pre[(k&~(l-1))-1][0]]};
+    more[0] = half_valid;
+    for (int k = 1; k < FETCH_W; k++) more[k] = pre[k-1][half_valid];
+    keep   = pre[FETCH_W-1][half_valid];
+    second = in_path & more;
+    ends   = in_path & (more | short_);
     for (int k = 0; k < FETCH_W; k++)
       emit[k] = b.err ? slot_t'(k) == b.first : ends[k] || (keep && b.taken && slot_t'(k) == b.last);
   end

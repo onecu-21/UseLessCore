@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run random programs on simulators and compare every instruction with Spike.
 
-A failing program stays in the output directory; its seed reproduces it.
+A failing program stays in the output directory; its seed reproduces it. The
+seed also fills RAMs and registers without reset with random contents.
 
 usage: rand_run.py --seeds FIRST:COUNT --out DIR --spike SPIKE --spike-args ARGS
                    --march MARCH [--priv su|irq] --gcc-args ARGS SIM ...
@@ -49,6 +50,7 @@ def main():
         errors, n = [], 0
         for sim in a.sims:
             r = subprocess.run([sys.executable, TOOLS / "cosim.py", sim, a.spike, a.spike_args, elf,
+                                "+verilator+rand+reset+2", f"+verilator+seed+{seed + 1}",
                                 *([f"+irq={seed}"] if a.priv == "irq" else [])],
                                capture_output=True, text=True)
             if r.returncode:

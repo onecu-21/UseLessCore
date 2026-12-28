@@ -76,22 +76,31 @@ module p_rename
                  && ck_id_t'(ck_tail - ck_head) < ck_id_t'(CKPTS);
   assign ck       = ck_tail;
 
-  // Every slot reads the map that already contains the destinations before it.
+  // Slots go in order. So a slot may count on all slots before it, and nothing
+  // but the new state has to wait for `valid`.
+  preg_t [DW-1:0] fresh;             // the next free registers
+  logic [DW:0][$clog2(DW+1)-1:0] used;  // of them, before each slot
   always_comb begin
     map_t m;
-    fl_ptr_t h;
-    m = rat;
-    h = fl_head;
+    m    = rat;
+    used = '0;
+    for (int i = 0; i < DW; i++) fresh[i] = free_list[fl_head[FlW-1:0] + FlW'(i)];
     for (int i = 0; i < DW; i++) begin
-      pdst[i] = free_list[h[FlW-1:0]];
-      ps1[i]  = m[rs1[i]];
-      ps2[i]  = m[rs2[i]];
-      ps3[i]  = m[rs3[i]];
-      pold[i] = m[rd[i]];
-      if (we[i]) m[rd[i]] = pdst[i];
-      h           = h + fl_ptr_t'(we[i]);
+      pdst[i]   = fresh[used[i][$clog2(DW)-1:0]];
+      used[i+1] = used[i] + ($clog2(DW + 1))'(rd_we[i]);
+      ps1[i]    = rat[rs1[i]];
+      ps2[i]    = rat[rs2[i]];
+      ps3[i]    = rat[rs3[i]];
+      pold[i]   = rat[rd[i]];
+      for (int j = 0; j < i; j++) begin
+        if (rd_we[j] && rd[j] == rs1[i]) ps1[i] = pdst[j];
+        if (rd_we[j] && rd[j] == rs2[i]) ps2[i] = pdst[j];
+        if (rd_we[j] && rd[j] == rs3[i]) ps3[i] = pdst[j];
+        if (rd_we[j] && rd[j] == rd[i]) pold[i] = pdst[j];
+      end
+      if (rd_we[i]) m[rd[i]] = pdst[i];
       rats[i]     = m;
-      fl_heads[i] = h;
+      fl_heads[i] = fl_head + fl_ptr_t'(used[i+1]);
     end
   end
 
@@ -108,9 +117,9 @@ module p_rename
     // be set.
     for (int i = 0; i < DW; i++) begin
       for (int j = 0; j < i; j++) begin
-        if (we[j] && ps1[i] == pdst[j]) rdy1[i] = 1'b0;
-        if (we[j] && ps2[i] == pdst[j]) rdy2[i] = 1'b0;
-        if (we[j] && ps3[i] == pdst[j]) rdy3[i] = 1'b0;
+        if (rd_we[j] && ps1[i] == pdst[j]) rdy1[i] = 1'b0;
+        if (rd_we[j] && ps2[i] == pdst[j]) rdy2[i] = 1'b0;
+        if (rd_we[j] && ps3[i] == pdst[j]) rdy3[i] = 1'b0;
       end
       if (we[i]) ready_n[pdst[i]] = 1'b0;
     end
@@ -174,8 +183,12 @@ module p_rename
         fl_head <= restore.fl_head;
         ck_tail <= flush.ck + 1'b1;
       end else begin
-        rat     <= rats[DW-1];
-        fl_head <= fl_heads[DW-1];
+        for (int i = 0; i < DW; i++) begin
+          if (valid[i]) begin
+            rat     <= rats[i];
+            fl_head <= fl_heads[i];
+          end
+        end
         ck_tail <= ck_tail + ck_id_t'((valid & ckpt) != '0);
       end
     end

@@ -53,9 +53,9 @@ module tb_top #(
     instrs <= instrs + longint'(trace_valid);
     // The instruction before, if it wrote a register. Its line is complete only
     // now; the program may end before that.
-    if (trace_fd != 0 && trace_wr) $fwrite(trace_fd, "%s %h\n", trace_line, trace_wr_data);
-    if (trace_fd != 0 && irq_random && intr_taken) $fwrite(trace_fd, "I\n");
-    if (trace_fd != 0 && trace_valid) begin
+    if (rst_n && trace_fd != 0 && trace_wr) $fwrite(trace_fd, "%s %h\n", trace_line, trace_wr_data);
+    if (rst_n && trace_fd != 0 && irq_random && intr_taken) $fwrite(trace_fd, "I\n");
+    if (rst_n && trace_fd != 0 && trace_valid) begin
       if (trace_rd_we)
         trace_line <= $sformatf("%h %s%h %s%0d", trace_pc, trace_rvc ? "c" : "", trace_instr,
                                 trace_rd_f ? "f" : "x", trace_instr[11:7]);

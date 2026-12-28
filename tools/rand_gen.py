@@ -497,7 +497,9 @@ class Gen:
     def map_page(self, page):
         r = self.r
         k = r.random()
-        to = page if k < 0.7 else r.randrange(14) if k < 0.95 else -0x30000
+        # Stores must not reach the functions through a data page: without a
+        # fence.i the core may still run the old code.
+        to = page if k < 0.7 else min(r.randrange(14), (XFUN >> 12) - 1) if k < 0.95 else -0x30000
         if page == XFUN >> 12 and to >= 0:
             to = page  # anything else is no code
         for table, flags in r.choice(((("pt_s0", S_ALL), ("pt_u0", U_ALL)), (("pt_s0", S_ALL),),
