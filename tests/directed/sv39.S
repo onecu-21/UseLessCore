@@ -102,6 +102,10 @@ RVTEST_CODE_BEGIN
   PTE_NOWHERE(leaf_a, 2)
   sfence.vma
   CROSS
+  PTE_NOWHERE(leaf_a, 1)                # the fault of the first page counts
+  PTE(leaf_a, 2, data_2, 0)
+  sfence.vma
+  CROSS
   PTE(leaf_a, 1, data_1, ALL & ~PTE_A)
   sfence.vma
   CROSS

@@ -1,14 +1,21 @@
 diff --git a/riscv/mmu.cc b/riscv/mmu.cc
-index d4cff25..a535369 100644
+index d4cff25..b21f2ae 100644
 --- a/riscv/mmu.cc
 +++ b/riscv/mmu.cc
-@@ -407,6 +407,9 @@ void mmu_t::store_slow_path(reg_t original_addr, std::size_t len,
+@@ -407,6 +407,16 @@ void mmu_t::store_slow_path(reg_t original_addr, std::size_t len,
        actually_store = false;
  
      reg_t len_page0 = std::min<reg_t>(len, PGSIZE - transformed_addr % PGSIZE);
-+    // Check both pages before the first is written.
-+    if (actually_store && len_page0 != len)
-+      store_slow_path(original_addr, len, bytes, xlate_flags, false);
++    // Check both pages before the first is written. Neither may be a device.
++    if (actually_store && len_page0 != len) {
++      auto check = [&](mem_access_info_t info, reg_t part) {
++        store_slow_path_intrapage(part, bytes, info, false);
++        if (!sim->addr_to_mem(translate(info, part)))
++          throw trap_store_access_fault(info.effective_virt, info.transformed_vaddr, 0, 0);
++      };
++      check(access_info, len_page0);
++      check(generate_access_info(original_addr + len_page0, STORE, access_info.flags), len - len_page0);
++    }
      store_slow_path_intrapage(len_page0, bytes, access_info, actually_store);
      if (len_page0 != len) {
        auto tail_access_info = generate_access_info(original_addr + len_page0, STORE, access_info.flags);

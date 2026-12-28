@@ -45,7 +45,9 @@ module rv_platform #(
   logic [63:0] m_req_addr, m_req_wdata, mem_rdata;
   logic [7:0] m_req_wstrb;
 
-  rv_mem_arb u_arb (
+  rv_mem_arb #(
+      .MAX_INFLIGHT(32)
+  ) u_arb (
       .clk, .rst_n,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,

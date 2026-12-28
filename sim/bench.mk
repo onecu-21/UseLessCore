@@ -1,4 +1,5 @@
-# Benchmarks from riscv-tests, and CoreMark. Included by the Makefile.
+# Benchmarks from riscv-tests, CoreMark, and our own bigdata, which misses the
+# caches all the time. Included by the Makefile.
 #
 # Each program is built in two kinds: `cosim` runs without output and is
 # compared with Spike instruction by instruction, `run` measures. Measurements
@@ -9,7 +10,7 @@ BENCH_SRC  := $(TESTS_SRC)/benchmarks
 COREMARK   := $(ROOT)/third_party/coremark
 BENCH_OUT  := $(BUILD)/bench
 BENCH_TESTS := dhrystone median memcpy mm multiply qsort rsort spmv towers vvadd
-BENCHES    := $(BENCH_TESTS) coremark
+BENCHES    := $(BENCH_TESTS) coremark bigdata
 BENCH_ELF  := $(foreach k,run cosim,$(addprefix $(BENCH_OUT)/$(k)/,$(BENCHES)))
 
 BENCH_KIND_run    := -DITERATIONS=10
@@ -27,6 +28,10 @@ $(BENCH_OUT)/%/coremark: $(BENCH_LIB) $(wildcard $(ROOT)/tests/bench/coremark/*)
 	@mkdir -p $(@D)
 	$(BENCH_GCC) $(BENCH_KIND_$*) -I$(ROOT)/tests/bench/coremark -I$(COREMARK) $(wildcard $(COREMARK)/core_*.c) \
 	  $(ROOT)/tests/bench/coremark/core_portme.c $(BENCH_LIB) -lgcc -o $@
+
+$(BENCH_OUT)/%/bigdata: $(BENCH_LIB) $(ROOT)/tests/bench/bigdata/bigdata.c
+	@mkdir -p $(@D)
+	$(BENCH_GCC) $(BENCH_KIND_$*) $(ROOT)/tests/bench/bigdata/bigdata.c $(BENCH_LIB) -lgcc -o $@
 
 define BENCH_RULE
 $(BENCH_OUT)/%/$(1): $(BENCH_LIB) $(wildcard $(BENCH_SRC)/$(1)/*)

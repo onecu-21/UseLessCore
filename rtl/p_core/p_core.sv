@@ -652,7 +652,9 @@ module p_core
   logic [55:12] m_ppn;
   logic m_split, m_odd, m_bad_amo, m_io, m_hit, m_perm, m_wf_hit, m_pf, m_af, m_pmp_ok, m_fault;
   logic [1:0] cmt_loads, cmt_stores;
-  logic dc_req_valid, dc_req_ready, dc_req_we, dc_req_unc, dc_rsp_valid, dc_rsp_err;
+  logic dc_req_valid, dc_req_ready, dc_req_we, dc_req_unc, dc_rsp_hit, dc_rsp_wait;
+  logic [2:0] dc_rsp_id;
+  logic [4:0] dc_fill;
   logic [63:0] dc_req_addr, dc_req_wdata, dc_rsp_rdata;
   logic [7:0] dc_req_wstrb;
 
@@ -720,7 +722,9 @@ module p_core
   assign m_go      = m_live && m_done;
   assign d_walk    = m_live && !m_known;
 
-  p_lsu u_lsu (
+  p_lsu #(
+      .FILLS(5)
+  ) u_lsu (
       .clk, .rst_n, .flush, .flush_lq, .flush_sq, .rob_head,
       .room(ls_room), .lq_tail, .sq_tail, .disp_load(go & is_load), .disp_store(go & is_store),
       .disp_ps2(ps2), .disp_rdy2(rdy2), .disp_rob(rob_id), .wake_valid, .wake_preg,
@@ -734,15 +738,18 @@ module p_core
       .wb_valid, .wb_we, .wb_pdst, .wb_rob, .wb_data,
       .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_unc(dc_req_unc),
       .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
-      .rsp_valid(dc_rsp_valid), .rsp_rdata(dc_rsp_rdata)
+      .rsp_hit(dc_rsp_hit), .rsp_rdata(dc_rsp_rdata), .rsp_wait(dc_rsp_wait), .rsp_id(dc_rsp_id),
+      .fill(dc_fill)
   );
 
-  rv_cache u_dcache (
-      .clk, .rst_n, .inval(1'b0), .wr_idle(dc_wr_idle),
+  p_dcache #(
+      .MSHRS(4)
+  ) u_dcache (
+      .clk, .rst_n, .wr_idle(dc_wr_idle),
       .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_unc(dc_req_unc),
-      .req_err(1'b0),
       .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
-      .rsp_valid(dc_rsp_valid), .rsp_rdata(dc_rsp_rdata), .rsp_err(dc_rsp_err),
+      .rsp_hit(dc_rsp_hit), .rsp_rdata(dc_rsp_rdata), .rsp_wait(dc_rsp_wait), .rsp_id(dc_rsp_id),
+      .fill(dc_fill),
       .m_req_valid(d_req_valid), .m_req_ready(d_req_ready), .m_req_we(d_req_we),
       .m_req_addr(d_req_addr), .m_req_wdata(d_req_wdata), .m_req_wstrb(d_req_wstrb),
       .m_rsp_valid(d_rsp_valid), .m_rsp_rdata(d_rsp_rdata)
@@ -935,7 +942,7 @@ module p_core
   logic unused;
   assign unused = &{1'b0, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, im_valid, im_tag, im_op,
                     if_valid, if_tag, if_op, fp_tag, rf_tag,
-                    dc_rsp_err, x_int, x_tag, x_live[1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob, m_tag, sd_done_rob};
+                    x_int, x_tag, x_live[1], e_tag, c_ent, rn_all_free, m_last, b, wb_rob, m_tag, sd_done_rob};
 
   // A booked port 1 slot is never used by another instruction.
   assert property (@(posedge clk) disable iff (!rst_n) md_valid |-> !x_valid[1] || x_tag[1].late);

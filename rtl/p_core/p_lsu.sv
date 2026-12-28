@@ -9,6 +9,9 @@
 // the queue in order after they commit. An address that arrives while no
 // other load is ready goes straight to the cache.
 //
+// The cache answers a read in the next cycle. After a miss the load steps aside
+// until its line is there, and then it is sent again.
+//
 // A load that crosses an 8-byte boundary runs as two reads, and only as the
 // oldest instruction with no older store pending. A crossing store is written
 // in two parts.
@@ -19,7 +22,10 @@
 // store. A failed SC leaves an entry without strobes, which writes nothing.
 module p_lsu
   import p_pkg::*;
-(
+#(
+    parameter int unsigned FILLS = 5,  // what a missing load can wait for
+    localparam int unsigned FillW = $clog2(FILLS)
+) (
     input  logic         clk,
     input  logic         rst_n,
     input  flush_t       flush,
@@ -82,8 +88,11 @@ module p_lsu
     output logic [63:0]  req_addr,
     output logic [63:0]  req_wdata,
     output logic [ 7:0]  req_wstrb,
-    input  logic         rsp_valid,
-    input  logic [63:0]  rsp_rdata
+    input  logic         rsp_hit,     // one cycle after the read
+    input  logic [63:0]  rsp_rdata,
+    input  logic         rsp_wait,    // a miss: wait for this fill
+    input  logic [FillW-1:0] rsp_id,
+    input  logic [FILLS-1:0] fill
 );
   localparam int unsigned LqW = $clog2(LQ_DEPTH);
   localparam int unsigned SqW = $clog2(SQ_DEPTH);
@@ -112,7 +121,6 @@ module p_lsu
   } sq_ent_t;
 
   typedef struct packed {
-    logic       dead;
     logic       woken;   // dependents know already
     logic       part;    // first half of a crossing load
     logic       second;
@@ -120,6 +128,7 @@ module p_lsu
     logic       fp;
     logic [2:0] funct3;
     logic [2:0] offset;
+    logic [$clog2(LQ_DEPTH)-1:0] lq;
     rob_id_t    rob;
     preg_t      pdst;
     logic       rd_we;
@@ -229,9 +238,11 @@ module p_lsu
 
   // ------------------------------------------------------------ load selection
   // A load that cannot go on because of a store steps aside until that store
-  // has its data (or is written, if it does not cover the load).
-  logic [LQ_DEPTH-1:0] lq_blocked, lq_for_data;
+  // has its data (or is written, if it does not cover the load). After a miss
+  // it waits for a fill.
+  logic [LQ_DEPTH-1:0] lq_blocked, lq_for_data, lq_for_fill;
   logic [LQ_DEPTH-1:0][SqW-1:0] lq_blocker;
+  logic [LQ_DEPTH-1:0][FillW-1:0] lq_fill;
   logic sel_valid, direct, ld_valid;
   logic [LqW-1:0] sel, ld_id, li;
   logic [SqW-1:0] fi;
@@ -301,24 +312,23 @@ module p_lsu
   assign fwd_data = sq_data[fwd_id];
 
   // -------------------------------------------------------------- cache access
-  rsp_ent_t rq[8];
-  logic [2:0] rq_head, rq_tail;
-  logic [3:0] rq_count;
+  rsp_ent_t re;     // the read that the cache answers now
+  logic re_valid, re_miss;
   logic is_sc, sc_fire, ld_req, ld_fire, ld_fwd, ld_now, ld_half;
   logic st_pend, st_req, st_fire, st_half, st_split, st_last;
   sq_ent_t st;
   logic [63:0] st_data;
 
   assign is_sc    = ld.atomic && ld.funct5 == 5'b00011;
-  assign ld_req   = ld_valid && !flush.valid && !is_sc && !conflict && !rq_count[3];
+  assign ld_req   = ld_valid && !flush.valid && !is_sc && !conflict;
   assign ld_fire  = ld_req && req_ready;
-  // The result register is shared with cache responses, which cannot wait.
-  assign ld_fwd   = ld_valid && !flush.valid && conflict && covered && sq_filled[fwd_id] && !rsp_valid;
+  // The result register is shared with cache answers, which cannot wait.
+  assign ld_fwd   = ld_valid && !flush.valid && conflict && covered && sq_filled[fwd_id] && !re_valid;
   // Not if the event it would wait for happens right now
   assign block    = ld_valid && conflict && !is_sc
                  && (covered ? !sq_filled[fwd_id] && !(sd_valid && sd_id == fwd_id)
                              : !(st_last && sq_head[SqW-1:0] == fwd_id));
-  assign sc_fire  = sel_valid && !flush.valid && is_sc && !rsp_valid;
+  assign sc_fire  = sel_valid && !flush.valid && is_sc && !re_valid;
   assign ld_now   = ld_fwd || sc_fire;
 
   assign st       = sq[sq_head[SqW-1:0]];
@@ -336,7 +346,7 @@ module p_lsu
     for (int b = 0; b < 8; b++) req_wdata[8*b+:8] = st_data[8*(3'(b)-st.offset)+:8];
   end
   assign req_wstrb = st_half ? st.strb[15:8] : st.strb[7:0];
-  assign req_addr  = {ld_req ? (ld_half ? ld.word2 : ld.addr[63:3])
+  assign req_addr  = {ld_req ? (ld.split && ld_half ? ld.word2 : ld.addr[63:3])
                              : (st_half ? st.word2 : st.word), 3'b000};
 
   // ------------------------------------------------------------------- atomics
@@ -365,13 +375,12 @@ module p_lsu
   rv_amo_alu u_amo (.funct5(amo_op), .mem(wb_data), .rs2(amo_rs2), .result(amo_result));
 
   // ------------------------------------------------------------------- results
-  rsp_ent_t re;
   logic rsp_live;
   logic [63:0] first, raw, res;
   logic [2:0] res_f3;
 
-  assign re       = rq[rq_head];
-  assign rsp_live = rsp_valid && !re.dead && !re.part && !killed(flush, re.rob, rob_head);
+  assign re_miss  = re_valid && !rsp_hit;
+  assign rsp_live = re_valid && rsp_hit && !re.part && !killed(flush, re.rob, rob_head);
 
   always_comb begin
     if (sc_fire) raw = {63'b0, !resv_hit};
@@ -399,7 +408,7 @@ module p_lsu
   assign spec        = ld_fire && ld.rd_we && !ld.split && !late_wake;
   assign wake        = ld_now ? ld.rd_we : late_wake || spec;
   assign wake_pdst   = late_wake && !ld_now ? re.pdst : ld.pdst;
-  assign cancel      = spec_q && !rsp_valid;
+  assign cancel      = spec_q && !rsp_hit;
   assign cancel_pdst = spec_pdst;
 
   always_ff @(posedge clk) begin
@@ -408,14 +417,9 @@ module p_lsu
     wb_pdst <= ld_now ? ld.pdst : re.pdst;
     wb_rob  <= ld_now ? ld.rob : re.rob;
     wb_data <= res;
-    if (rsp_valid && re.part) first <= rsp_rdata;
-    for (int i = 0; i < 8; i++) if (killed(flush, rq[i].rob, rob_head)) rq[i].dead <= 1'b1;
-    // The cache takes nothing new during a miss, so this is the only entry.
-    if (cancel) rq[rq_head].woken <= 1'b0;
-    if (ld_fire)
-      rq[rq_tail] <= {1'b0, spec, ld.split && !ld_half, ld_half, ld.atomic && ld.funct5 != 5'b00010, ld.fp,
-                      ld.funct3, ld.addr[2:0], ld.rob,
-                      ld.pdst, ld.rd_we};
+    if (rsp_hit && re.part) first <= rsp_rdata;
+    re <= {spec, ld.split && !ld_half, ld.split && ld_half, ld.atomic && ld.funct5 != 5'b00010, ld.fp,
+           ld.funct3, ld.addr[2:0], ld_id, ld.rob, ld.pdst, ld.rd_we};
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -431,12 +435,12 @@ module p_lsu
       sq_known <= '0;
       lq_blocked  <= '0;
       lq_for_data <= '0;
+      lq_for_fill <= '0;
       lq_blocker  <= '0;
+      lq_fill     <= '0;
       ld_half  <= 1'b0;
       st_half  <= 1'b0;
-      rq_head  <= '0;
-      rq_tail  <= '0;
-      rq_count <= '0;
+      re_valid <= 1'b0;
       wb_valid <= 1'b0;
       amo_calc <= 1'b0;
       spec_q   <= 1'b0;
@@ -453,17 +457,27 @@ module p_lsu
         lq_done[agu_op.lq[LqW-1:0]]  <= agu_fault;
       end
       for (int i = 0; i < LQ_DEPTH; i++) begin
-        if (lq_for_data[i] ? sd_valid && sd_id == lq_blocker[i]
-                           : st_last && sq_head[SqW-1:0] == lq_blocker[i]) lq_blocked[i] <= 1'b0;
+        if (lq_for_fill[i] ? fill[lq_fill[i]]
+            : lq_for_data[i] ? sd_valid && sd_id == lq_blocker[i]
+            : st_last && sq_head[SqW-1:0] == lq_blocker[i]) lq_blocked[i] <= 1'b0;
       end
       if (agu_valid && agu_op.load) lq_blocked[agu_op.lq[LqW-1:0]] <= 1'b0;
       if (block) begin
         lq_blocked[ld_id]  <= 1'b1;
+        lq_for_fill[ld_id] <= 1'b0;
         lq_for_data[ld_id] <= covered;
         lq_blocker[ld_id]  <= fwd_id;
       end
-      if (ld_fire) ld_half <= ld.split && !ld_half;
-      if (ld_now || (ld_fire && (!ld.split || ld_half))) lq_done[ld_id] <= 1'b1;
+      if (ld_now || ld_fire) lq_done[ld_id] <= 1'b1;
+      // Send it again after a miss, or go on with the second half. If the load
+      // was killed its entry may be free, but it cannot be in use again yet.
+      if (re_miss || (re_valid && re.part)) lq_done[re.lq] <= 1'b0;
+      if (re_miss && rsp_wait && !fill[rsp_id]) begin
+        lq_blocked[re.lq]  <= 1'b1;
+        lq_for_fill[re.lq] <= 1'b1;
+        lq_fill[re.lq]     <= rsp_id;
+      end
+      if (rsp_hit && (re.part || re.second)) ld_half <= re.part;
       if (st_fire) st_half <= st_split && !st_half;
 
       // New entries, at most one per slot
@@ -486,9 +500,7 @@ module p_lsu
         sq_tail <= sq_tail + sq_id_t'(disp_store[0]) + sq_id_t'(disp_store[1]);
       end
 
-      if (ld_fire) rq_tail <= rq_tail + 1'b1;
-      if (rsp_valid) rq_head <= rq_head + 1'b1;
-      rq_count <= rq_count + 4'(ld_fire) - 4'(rsp_valid);
+      re_valid <= ld_fire;
     end
   end
 
@@ -501,13 +513,12 @@ module p_lsu
   // An atomic changes its store before that store can be written.
   assert property (@(posedge clk) disable iff (!rst_n)
                    sc_fire || amo_calc |-> sq_count != '0 && !st_pend);
-  assert property (@(posedge clk) disable iff (!rst_n) rsp_valid |-> rq_count != '0);
+  assert property (@(posedge clk) disable iff (!rst_n) rsp_hit |-> re_valid);
   // A committed store has everything.
   assert property (@(posedge clk) disable iff (!rst_n)
                    st_pend |-> sq_known[sq_head[SqW-1:0]] && sq_filled[sq_head[SqW-1:0]]);
   assert property (@(posedge clk) disable iff (!rst_n)
                    sq_id_t'(sq_cmt - sq_head) <= sq_count);
-  assert property (@(posedge clk) disable iff (!rst_n) cancel |-> rq_count == 4'd1);
   // A device register may change when it is read.
   assert property (@(posedge clk) disable iff (!rst_n)
                    req_unc |-> ld.rob == rob_head && ld.sq == sq_head);
