@@ -1,5 +1,5 @@
-// Shares one memory port between instruction fetch (i) and data (d).
-// Data has priority. Responses return in request order, so a small FIFO of
+// Shares one memory port between instruction fetch (i), data (d) and the page
+// table walker (w). The walker goes first, then data. Responses return in request order, so a small FIFO of
 // port numbers is enough to route them.
 module rv_mem_arb #(
     parameter int unsigned MAX_INFLIGHT = 8  // power of two
@@ -20,6 +20,11 @@ module rv_mem_arb #(
     input  logic [ 7:0] d_req_wstrb,
     output logic        d_rsp_valid,
 
+    input  logic        w_req_valid,
+    output logic        w_req_ready,
+    input  logic [63:0] w_req_addr,
+    output logic        w_rsp_valid,
+
     output logic        m_req_valid,
     input  logic        m_req_ready,
     output logic        m_req_we,
@@ -30,34 +35,38 @@ module rv_mem_arb #(
 );
   localparam int unsigned PtrW = $clog2(MAX_INFLIGHT);
 
-  logic [MAX_INFLIGHT-1:0] is_data;  // one bit per outstanding request
+  typedef enum logic [1:0] {PORT_I, PORT_D, PORT_W} port_e;
+  port_e owner[MAX_INFLIGHT];  // of every outstanding request
+  port_e grant, front;
   logic [PtrW:0] head, tail;
   logic full, fire;
 
   assign full        = (tail - head) == (PtrW + 1)'(MAX_INFLIGHT);
-  assign m_req_valid = (d_req_valid || i_req_valid) && !full;
-  assign d_req_ready = m_req_ready && !full;
-  assign i_req_ready = m_req_ready && !full && !d_req_valid;
+  assign m_req_valid = (w_req_valid || d_req_valid || i_req_valid) && !full;
+  assign grant       = w_req_valid ? PORT_W : d_req_valid ? PORT_D : PORT_I;
+  assign w_req_ready = m_req_ready && !full;
+  assign d_req_ready = m_req_ready && !full && grant == PORT_D;
+  assign i_req_ready = m_req_ready && !full && grant == PORT_I;
   assign fire        = m_req_valid && m_req_ready;
 
-  assign m_req_we    = d_req_valid && d_req_we;
-  assign m_req_addr  = d_req_valid ? d_req_addr : i_req_addr;
+  assign m_req_we    = grant == PORT_D && d_req_we;
+  assign m_req_addr  = w_req_valid ? w_req_addr : d_req_valid ? d_req_addr : i_req_addr;
   assign m_req_wdata = d_req_wdata;
   assign m_req_wstrb = d_req_wstrb;
 
-  assign d_rsp_valid = m_rsp_valid && is_data[head[PtrW-1:0]];
-  assign i_rsp_valid = m_rsp_valid && !is_data[head[PtrW-1:0]];
+  assign front       = owner[head[PtrW-1:0]];
+  assign w_rsp_valid = m_rsp_valid && front == PORT_W;
+  assign d_rsp_valid = m_rsp_valid && front == PORT_D;
+  assign i_rsp_valid = m_rsp_valid && front == PORT_I;
+
+  always_ff @(posedge clk) if (fire) owner[tail[PtrW-1:0]] <= grant;
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       head    <= '0;
       tail    <= '0;
-      is_data <= '0;
     end else begin
-      if (fire) begin
-        is_data[tail[PtrW-1:0]] <= d_req_valid;
-        tail                    <= tail + 1'b1;
-      end
+      if (fire) tail <= tail + 1'b1;
       if (m_rsp_valid) head <= head + 1'b1;
     end
   end

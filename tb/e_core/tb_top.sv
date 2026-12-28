@@ -10,6 +10,7 @@ module tb_top #(
     output logic        tohost_valid,
     output logic [63:0] tohost_data
 );
+  logic w_req_ready, w_rsp_valid;
   logic i_req_valid, i_req_ready, i_rsp_valid;
   logic d_req_valid, d_req_ready, d_req_we, d_rsp_valid;
   logic [63:0] i_req_addr, d_req_addr, d_req_wdata;
@@ -34,6 +35,7 @@ module tb_top #(
       .clk, .rst_n,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
+      .w_req_valid(1'b0), .w_req_ready, .w_req_addr('0), .w_rsp_valid,
       .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid
   );
 
@@ -64,4 +66,7 @@ module tb_top #(
     end
   end
   final if (trace_fd != 0) $fclose(trace_fd);
+
+  logic unused;
+  assign unused = &{1'b0, w_req_ready, w_rsp_valid};  // no page table walker
 endmodule

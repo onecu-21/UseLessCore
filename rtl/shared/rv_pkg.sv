@@ -57,6 +57,18 @@ package rv_pkg;
     logic [53:0] addr;
   } pmp_t;
 
+  // One Sv39 translation, as kept in a TLB
+  typedef struct packed {
+    logic [38:12] vpn;
+    logic [1:0]   level;  // 0: 4 KiB, 1: 2 MiB, 2: 1 GiB
+    logic [55:12] ppn;
+    logic         d;
+    logic         u;
+    logic         x;
+    logic         w;
+    logic         r;
+  } tlb_ent_t;
+
   // Synchronous exception causes (mcause)
   localparam logic [3:0] CAUSE_FETCH_MISALIGNED = 4'd0;
   localparam logic [3:0] CAUSE_FETCH_ACCESS     = 4'd1;
@@ -64,6 +76,9 @@ package rv_pkg;
   localparam logic [3:0] CAUSE_BREAKPOINT       = 4'd3;
   localparam logic [3:0] CAUSE_LOAD_ACCESS      = 4'd5;
   localparam logic [3:0] CAUSE_STORE_ACCESS     = 4'd7;
+  localparam logic [3:0] CAUSE_FETCH_PAGE       = 4'd12;
+  localparam logic [3:0] CAUSE_LOAD_PAGE        = 4'd13;
+  localparam logic [3:0] CAUSE_STORE_PAGE       = 4'd15;
   localparam logic [3:0] CAUSE_ECALL_U          = 4'd8;  // plus the mode: 9 S, 11 M
   localparam logic [3:0] CAUSE_ECALL_M          = 4'd11;
 

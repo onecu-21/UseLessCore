@@ -14,6 +14,8 @@ module tb_top #(
     output logic        tohost_valid,
     output logic [63:0] tohost_data
 );
+  logic w_req_valid, w_req_ready, w_rsp_valid;
+  logic [63:0] w_req_addr;
   logic i_req_valid, i_req_ready, i_rsp_valid;
   logic d_req_valid, d_req_ready, d_req_we, d_rsp_valid;
   logic [63:0] i_req_addr, d_req_addr, d_req_wdata;
@@ -29,6 +31,7 @@ module tb_top #(
 
   p_core u_core (
       .clk, .rst_n,
+      .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid, .w_rsp_rdata(m_rsp_rdata),
       .irq_m_soft(irq_soft), .irq_m_timer(irq_timer), .irq_m_ext, .irq_s_ext, .mtime,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid, .i_rsp_rdata(m_rsp_rdata),
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
@@ -39,6 +42,7 @@ module tb_top #(
       .clk, .rst_n,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
+      .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid,
       .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid
   );
 

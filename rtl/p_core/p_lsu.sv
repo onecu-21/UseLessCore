@@ -36,7 +36,8 @@ module p_lsu
     input  mem_op_t      agu_op,
     input  logic         agu_fault,  // the instruction will trap
     input  logic         agu_io,     // device register: uncached, never speculative
-    input  logic [63:0]  agu_addr,
+    input  logic [63:0]  agu_addr,   // physical
+    input  logic [63:3]  agu_word2,  // the word after it, maybe in another page
     input  logic [63:0]  agu_data,
     input  rob_id_t      agu_rob,
     input  preg_t        agu_pdst,
@@ -72,6 +73,7 @@ module p_lsu
     logic [63:0] addr;
     logic [7:0]  mask;   // bytes in the first 8-byte word
     logic        split;
+    logic [63:3] word2;  // where the second half of a split load is
     logic [2:0]  funct3;
     logic        atomic;
     logic [4:0]  funct5;
@@ -84,7 +86,8 @@ module p_lsu
 
   typedef struct packed {
     logic [63:3] word;
-    logic [15:0] strb;  // relative to `word`; the upper half is the next word
+    logic [63:3] word2;
+    logic [15:0] strb;  // lower half for `word`, upper half for `word2`
     logic [63:0] data;  // rotated so that byte lanes match memory
   } sq_ent_t;
 
@@ -129,12 +132,12 @@ module p_lsu
   end
 
   always_ff @(posedge clk) begin
-    if (agu_valid && agu_op.store) sq[agu_op.sq[SqW-1:0]] <= {agu_addr[63:3], agu_strb, agu_rot};
+    if (agu_valid && agu_op.store) sq[agu_op.sq[SqW-1:0]] <= {agu_addr[63:3], agu_word2, agu_strb, agu_rot};
     // The atomic's own store is at the head of the queue by now.
     if (amo_calc) sq[sq_head[SqW-1:0]].data <= amo_new;
     if (sc_fire && !resv_hit) sq[sq_head[SqW-1:0]].strb <= '0;
     if (agu_valid && agu_op.load)
-      lq[agu_op.lq[LqW-1:0]] <= {agu_addr, agu_strb[7:0], agu_strb[15:8] != '0, agu_op.funct3,
+      lq[agu_op.lq[LqW-1:0]] <= {agu_addr, agu_strb[7:0], agu_strb[15:8] != '0, agu_word2, agu_op.funct3,
                                  agu_op.atomic, agu_op.funct5, agu_io, agu_op.sq, agu_rob, agu_pdst,
                                  agu_rd_we};
   end
@@ -182,7 +185,7 @@ module p_lsu
     for (int o = 0; o < SQ_DEPTH; o++) begin  // oldest first: the youngest wins
       fi    = sq_head[SqW-1:0] + SqW'(o);
       ov_lo = sq[fi].word == ld.addr[63:3] ? sq[fi].strb[7:0] & ld.mask : '0;
-      ov_hi = sq[fi].word + 61'd1 == ld.addr[63:3] ? sq[fi].strb[15:8] & ld.mask : '0;
+      ov_hi = sq[fi].word2 == ld.addr[63:3] ? sq[fi].strb[15:8] & ld.mask : '0;
       if (sq_id_t'(o) < older_n && (ov_lo | ov_hi) != '0) begin
         conflict = 1'b1;
         covered  = ov_lo == ld.mask || ov_hi == ld.mask;
@@ -219,7 +222,8 @@ module p_lsu
   assign req_unc   = ld_req && ld.io;
   assign req_wdata = st.data;
   assign req_wstrb = st_half ? st.strb[15:8] : st.strb[7:0];
-  assign req_addr  = {ld_req ? ld.addr[63:3] + 61'(ld_half) : st.word + 61'(st_half), 3'b000};
+  assign req_addr  = {ld_req ? (ld_half ? ld.word2 : ld.addr[63:3])
+                             : (st_half ? st.word2 : st.word), 3'b000};
 
   // ------------------------------------------------------------------- atomics
   // The reservation is the exact address of the last LR. Nothing but an SC

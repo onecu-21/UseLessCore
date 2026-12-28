@@ -17,6 +17,8 @@ package p_pkg;
   localparam int unsigned UOPQ_DEPTH = 8;
   localparam int unsigned RAS_DEPTH  = 16;
   localparam int unsigned BTB_DEPTH  = 512;
+  localparam int unsigned ITLB_DEPTH = 16;
+  localparam int unsigned DTLB_DEPTH = 32;
   localparam int unsigned GHR_W      = 12;  // the PHT has 2**GHR_W counters
 
   typedef logic [$clog2(ROB_DEPTH):0]    rob_id_t;
@@ -32,6 +34,7 @@ package p_pkg;
     logic [63:0] pc;
     logic [31:0] instr;
     logic        err;
+    logic        page_fault;  // kind of the error
     logic        pred_taken;
     logic [63:0] pred_target;
     ghr_t        ghr;  // history before this fetch block
@@ -42,6 +45,7 @@ package p_pkg;
     logic [63:0] pc;
     logic [31:0] instr;
     logic        fetch_err;
+    logic        page_fault;
     dec_t        dec;
     logic [63:0] pred_next;
     ghr_t        ghr;

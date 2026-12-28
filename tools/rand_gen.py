@@ -2,8 +2,8 @@
 """Print a random test program for a machine-mode core with RV64IM, and
 with A if MARCH has it. The same arguments give the same program.
 
-PRIV is "m" for machine mode only, "su" for a core that also has S and U mode
-and PMP, or "irq" for programs that allow external interrupts at any time: their
+PRIV is "m" for machine mode only, "su" for a core that also has S and U mode,
+Sv39 and PMP, or "irq" for programs that allow external interrupts at any time: their
 handlers change nothing that the program can see.
 
 The program always terminates: branches go forward except for counted loops,
@@ -28,26 +28,35 @@ BR = "beq bne blt bge bltu bgeu".split()
 LOADS = "lb lbu lh lhu lw lwu ld".split()
 STORES = "sb sh sw sd".split()
 # Same cache set in twelve different pages: more than the eight ways.
+# Page table entries: V R W X U A D without the global bit
+S_ALL, U_ALL = 0xCF, 0xDF
+# U mode runs the code at another address, since S mode may not execute its pages.
+U_CODE = 0x40000000
+# Offsets of other mappings of the data: 2 MiB and 1 GiB pages, the upper half
+# of the address space, and two that always fault (not canonical, misaligned).
+S_VIEWS = [0, 0, 0, U_CODE, U_CODE, 0x200000, 0x80200000, 0xC0000000, 0x80000000, 0xFFFFFFC000000000, 0x4000000000, 0x400000]
+U_VIEWS = [U_CODE] * 3 + [U_CODE + 0x200000, U_CODE + 0x400000, 0, 0xC0000000]
 # Functions in the data area, behind the 13 pages of data
 XFUN = 13 * 4096
-WINDOWS = [i * 4096 + 0x340 for i in range(12)]
+WINDOWS = [i * 4096 + 0x340 for i in range(12)] + [4096, 5 * 4096, 9 * 4096]  # page borders
 
 
 class Gen:
     def __init__(self, seed, march, priv):
         self.su, self.irq, self.mode = priv != "m", priv == "irq", "m"
+        self.vm = False  # translation is on in the lower modes
         self.ext_a = "a" in march.split("_")[0][4:]
         self.r = random.Random(seed)
         self.out, self.labels = [], 0
         # Each program has its own mix, so some seeds stress one area.
-        self.weights = [self.r.choice((1, 3, 8)) for _ in range(15)]
+        self.weights = [self.r.choice((1, 3, 8)) for _ in range(16)]
         self.weights[7] = self.r.choice((0, 0, 1))  # traps
         self.weights[8] = self.r.choice((0, 0, 1))  # CSR, fence
         self.weights[10] *= self.ext_a
         self.weights[11:] = [w * self.su for w in self.weights[11:]]
         # A small register pool gives long dependency chains.
         self.regs = self.r.sample(FREE, self.r.choice((4, 8, 22)))
-        self.windows = self.r.sample(WINDOWS, self.r.choice((1, 2, 12)))
+        self.windows = self.r.sample(WINDOWS, self.r.choice((1, 2, 12, 15)))
 
     def emit(self, text):
         self.out.append("  " + text)
@@ -242,12 +251,15 @@ class Gen:
         bits |= r.choice((0, 0, r.randrange(8) << 20)) | (0x800 if self.mode == "s" else 0)
         if self.irq:
             bits &= ~0x400000
+        self.tvm = bool(bits & 0x100000)
         if bits & 0x400000:  # with TSR the S handlers could not return
             self.emit("csrw medeleg, x0")
             self.emit("csrw mideleg, x0")
         self.emit(f"li x5, {bits:#x}")
         self.emit("csrs mstatus, x5")
+        self.set_satp()
         self.jump_to_lower("mepc", "mret")
+        self.view()
         self.block(r.randint(2, 12))
         if self.mode == "s" and r.random() < 0.4:
             self.emit("csrci sstatus, 2")
@@ -256,9 +268,12 @@ class Gen:
             if r.random() < 0.5 and not self.irq:
                 self.emit("csrsi sstatus, 2")
             # With TSR the SRET traps, is skipped, and the block runs in S mode.
+            self.mode = "s" if bits & 0x400000 else "u"
             self.jump_to_lower("sepc", "sret")
+            self.view()
             self.block(r.randint(2, 8))
         self.emit("ecall")
+        self.emit("la x2, data")
         self.emit("csrci mstatus, 8")  # MIE may have been on in the lower mode
         self.mode = "m"
 
@@ -267,9 +282,95 @@ class Gen:
         if epc == "sepc":
             self.emit("csrci sstatus, 2")  # an interrupt would change it
         self.emit(f"la x5, {there}")
+        if self.vm and self.mode == "u":
+            self.emit(f"li x6, {U_CODE}")
+            self.emit("add x5, x5, x6")
         self.emit(f"csrw {epc}, x5")
         self.emit(instr)
         self.out.append(f"{there}:")
+
+    def set_satp(self):
+        r = self.r
+        self.vm = r.random() < 0.8
+        if r.random() < 0.05:  # not a mode: no effect
+            self.emit(f"li x5, {r.choice((1, 3, 7, 11, 15)) << 60 | r.getrandbits(60):#x}")
+            self.emit("csrw satp, x5")
+        if self.vm:
+            self.emit("la x5, pt_root")
+            self.emit("srli x5, x5, 12")
+            self.emit(f"li x6, {8 << 60 | r.choice((0, r.getrandbits(16))) << 44:#x}")
+            self.emit("or x5, x5, x6")
+        self.emit(f"csrw satp, {'x5' if self.vm else 'x0'}")
+        self.emit(f"csrr {self.dst()}, satp")
+
+    def view(self):
+        """Choose the mapping through which this mode sees the data."""
+        self.emit("la x2, data")
+        if self.vm:
+            here = U_CODE if self.mode == "u" else 0  # LA is relative to the pc
+            k = self.r.choice(U_VIEWS if self.mode == "u" else S_VIEWS)
+            self.emit(f"li x5, {(k - here) % 2**64:#x}")
+            self.emit("add x2, x2, x5")
+
+    def leaf(self, flags):
+        """Flags of a page table entry, mostly good ones."""
+        r = self.r
+        for bit in range(8):
+            if r.random() < 0.08:
+                flags ^= 1 << bit
+        if r.random() < 0.1:
+            flags &= ~6  # execute only: readable with MXR
+        if r.random() < 0.03:
+            flags |= 1 << r.randrange(54, 64)
+        return flags | r.randrange(4) << 8
+
+    def pte(self):
+        """Map pages of the data again, in one or both 4 KiB mappings."""
+        r = self.r
+        if self.mode != "m":
+            return self.csr()
+        for _ in range(r.randint(1, 4)):
+            self.map_page(r.randrange(14))
+        self.emit(r.choice(("sfence.vma", "sfence.vma x0, x0")))
+
+    def map_page(self, page):
+        r = self.r
+        k = r.random()
+        to = page if k < 0.7 else r.randrange(14) if k < 0.95 else -0x30000
+        if page == XFUN >> 12 and to >= 0:
+            to = page  # anything else is no code
+        for table, flags in r.choice(((("pt_s0", S_ALL), ("pt_u0", U_ALL)), (("pt_s0", S_ALL),),
+                                      (("pt_u0", U_ALL),))):
+            self.emit("la x5, data")
+            self.emit("srli x4, x5, 2")
+            self.emit(f"li x6, {((to << 10) + self.leaf(flags)) % 2**64:#x}")
+            self.emit("add x4, x4, x6")
+            # The table maps the 2 MiB around the data.
+            self.emit("slli x5, x5, 43")
+            self.emit("srli x5, x5, 52")
+            self.emit(f"la x6, {table}")
+            self.emit("add x5, x5, x6")
+            self.emit(f"sd x4, {8 * page}(x5)")
+
+    def tables(self):
+        """Page tables. Entries that point to another table are filled in by
+        setup_modes(), and those of the data by map_page()."""
+        def table(name, entries, rest="0"):
+            self.out.append(f"{name}:")
+            last = 0
+            for i in sorted(entries):
+                self.emit(f".fill {i - last}, 8, {rest}")
+                self.emit(f".dword {entries[i]:#x}")
+                last = i + 1
+            self.emit(f".fill {512 - last}, 8, {rest}")
+        ram = 0x80000000 >> 2
+        self.out.append("  .align 16")
+        table("pt_root", {4: ram | self.leaf(S_ALL), 5: ram | 0x80000 | S_ALL, 6: ram | self.leaf(U_ALL)})
+        for name, flags in (("s", S_ALL), ("u", U_ALL)):
+            # [1] 2 MiB page; [2] the same with a misaligned address
+            table(f"pt_{name}1", {1: ram | self.leaf(flags), 2: ram | 1 << 10 | flags})
+            self.out += [f"pt_{name}0:", "  .set i, 0", "  .rept 512",
+                         f"  .dword {ram:#x} + i * 0x400 + {flags:#x}", "  .set i, i + 1", "  .endr"]
 
     def csr(self):
         """Access a CSR; in S and U mode many of these trap."""
@@ -294,15 +395,21 @@ class Gen:
             self.emit("li x5, 0x20")
             self.emit(f"csr{r.choice('sc')} mip, x5")
         elif self.mode == "m" and k < 0.3:
-            # Load and store with the permissions of another mode
+            # Load and store with the permissions and the mapping of another mode
+            self.set_satp()
             self.emit("li x5, 0x1800")
             self.emit("csrc mstatus, x5")
-            self.emit(f"li x5, {0x20000 | r.choice((0, 0x800, 0x1800)):#x}")
+            mpp = r.choice((0, 0x800, 0x1800))
+            self.emit(f"li x5, {0x20000 | mpp:#x}")
             self.emit("csrs mstatus, x5")
+            if self.vm and mpp != 0x1800:
+                self.emit(f"li x5, {r.choice(S_VIEWS + U_VIEWS):#x}")
+                self.emit("add x2, x2, x5")
             for _ in range(r.randint(1, 3)):
                 self.mem()
             self.emit("li x5, 0x20000")
             self.emit("csrc mstatus, x5")
+            self.emit("la x2, data")
         elif self.mode == "m" and k < 0.4:
             # Causes 8 and 9 stay in M mode: ECALL returns there.
             self.emit(f"li x5, {r.getrandbits(16) & 0xb0ff:#x}")
@@ -312,6 +419,13 @@ class Gen:
                 self.emit(f"li x5, {r.getrandbits(12):#x}")
                 self.emit("csrw mideleg, x5")
                 self.emit(f"csrr {self.dst()}, mideleg")
+        elif self.mode != "m" and k < 0.04:
+            self.emit("csrr x5, satp")
+            if r.random() < 0.3 and self.mode == "s":
+                self.emit("li x5, 0")
+                self.emit("la x2, data")  # other addresses may exist without mapping
+                self.vm = self.vm and self.tvm  # with TVM the write traps
+            self.emit("csrw satp, x5")
         elif self.mode != "m" and k < 0.2:
             self.emit(r.choice(("mret", ".word 0x120000f3", "sfence.vma", "sfence.vma x10, x11", f"csrr {self.dst()}, satp",
                                 "wfi" if self.mode == "u" else "nop",
@@ -401,6 +515,9 @@ class Gen:
                 self.emit("beqz x4, m_ecall")
                 self.emit("addi x4, x4, -1")
                 self.emit("beqz x4, m_ecall")
+                self.emit("addi x4, x4, 8")
+            self.emit("addi x4, x4, -11")  # fetch page fault
+            self.emit(f"beqz x4, {m}_fetch")
             self.emit(f"csrr x4, {m}tval")
             if not self.irq:
                 self.emit(f"csrr x4, {m}status")
@@ -414,7 +531,9 @@ class Gen:
             self.emit(ret)
         out.append("m_ecall:")
         for line in ("li x4, 0x1800", "csrs mstatus, x4", "csrr x4, mepc", "addi x4, x4, 4",
-                     "csrw mepc, x4", "mret"):
+                     # From the address in U mode to the physical one
+                     "slli x4, x4, 34", "srli x4, x4, 34", "csrw mepc, x4", "li x4, 0x80000000",
+                     "csrs mepc, x4", "mret"):
             self.emit(line)
 
     def setup_modes(self):
@@ -434,6 +553,16 @@ class Gen:
         self.emit("li x5, 0x1f")
         self.emit("csrw pmpcfg2, x5")
         self.emit("csrw pmpcfg0, x0")
+        for entry, to in (("pt_root + 2*8", "pt_s1"), ("pt_root + 3*8", "pt_u1"),
+                          ("pt_root + 258*8", "pt_s1"), ("pt_s1", "pt_s0"), ("pt_u1", "pt_u0")):
+            self.emit(f"la x5, {to}")
+            self.emit("srli x5, x5, 2")
+            self.emit("ori x5, x5, 1")
+            self.emit(f"la x6, {entry}")
+            self.emit("sd x5, 0(x6)")
+        for page in range(14):
+            if r.random() < 0.6:
+                self.map_page(page)
         self.emit(f"li x5, {r.getrandbits(16) & 0xb0ff:#x}")
         self.emit("csrw medeleg, x5")
         if self.irq:
@@ -444,7 +573,8 @@ class Gen:
 
     def block(self, n):
         kinds = (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump, self.alu,
-                 self.trap, self.system, self.muldiv, self.atomic, self.lower_mode, self.csr, self.pmp, self.far_call)
+                 self.trap, self.system, self.muldiv, self.atomic, self.lower_mode, self.csr,
+                 self.pmp, self.far_call, self.pte)
         for _ in range(n):
             # Mode changes in M mode need MIE off, or an interrupt changes MPP.
             on = self.irq and self.mode == "m" and self.r.random() < 0.7
@@ -513,6 +643,8 @@ class Gen:
         self.out += [f"  .dword {words}"] * (13 * 8)
         for i in range(4):  # at XFUN
             self.out += ["  .align 6", f"  addi x{10 + i}, x{10 + i}, {i + 1}", "  jr x1"]
+        if self.su:
+            self.tables()
         self.out.append("RVTEST_DATA_END")
         return "\n".join(self.out) + "\n"
 

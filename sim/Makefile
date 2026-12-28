@@ -41,8 +41,8 @@ P_REQUIRED := $(ROOT)/tb/p_core/required.list
 # These check themselves: their timing cannot match Spike's.
 P_SELF     := $(ROOT)/tb/p_core/self_check.list
 P_ISA      := rv64ima_zicsr_zifencei
-P_SPIKE    := --isa=$(P_ISA)_zicntr_zicclsm $(M_S_U)
-P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv rv_pmp.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv) \
+P_SPIKE    := -m2 --isa=$(P_ISA)_zicntr_zicclsm $(M_S_U)
+P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_fetch.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_core.sv)
 

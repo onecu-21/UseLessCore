@@ -8,8 +8,6 @@
 //   retire      number of instructions that complete; counts in minstret
 // `csr_illegal` is combinational and includes the privilege checks; the core
 // must keep csr_valid low when it is set.
-//
-// Not implemented yet: satp accepts only Bare mode.
 module rv_priv
   import rv_pkg::*;
 #(
@@ -51,6 +49,10 @@ module rv_priv
 
     output priv_e       prv,
     output priv_e       data_prv,  // mode that loads and stores are checked with
+    output logic        sum,
+    output logic        mxr,
+    output logic        sv39,      // translation is on for S and U mode
+    output logic [55:12] satp_ppn,
     output logic        tvm,
     output logic        tw,
     output logic        tsr,
@@ -62,7 +64,7 @@ module rv_priv
   localparam logic [15:0] MEDELEG_MASK = 16'hb3ff;
 
   // ------------------------------------------------------------------- state
-  logic mie_g, sie_g, mpie, spie, mprv, sum, mxr, tvm_q, tw_q, tsr_q;
+  logic mie_g, sie_g, mpie, spie, mprv, tvm_q, tw_q, tsr_q;
   priv_e mpp, spp;  // spp is only ever U or S
   logic [1:0] fs;
   logic [15:0] medeleg;
@@ -72,6 +74,7 @@ module rv_priv
   logic [2:0] mcounteren, scounteren;
   logic mfiom, sfiom, inhibit_cy, inhibit_ir;
   logic [63:2] mepc_q, sepc_q;
+  logic [15:0] asid;  // stored only: the TLBs are emptied instead
 
   assign mepc = {mepc_q, 2'b00};
   assign sepc = {sepc_q, 2'b00};
@@ -164,7 +167,7 @@ module rv_priv
       CSR_SCAUSE:        rdata = scause;
       CSR_MTVAL:         rdata = mtval;
       CSR_STVAL:         rdata = stval;
-      CSR_SATP:          rdata = '0;
+      CSR_SATP:          rdata = {sv39, 3'b0, asid, satp_ppn};
       CSR_MCYCLE, CSR_CYCLE:     rdata = mcycle;
       CSR_MINSTRET, CSR_INSTRET: rdata = minstret;
       CSR_TIME:          rdata = mtime;
@@ -217,6 +220,9 @@ module rv_priv
       fs         <= 2'b00;
       mprv       <= 1'b0;
       sum        <= 1'b0;
+      sv39       <= 1'b0;
+      asid       <= '0;
+      satp_ppn   <= '0;
       mxr        <= 1'b0;
       tvm_q      <= 1'b0;
       tw_q       <= 1'b0;
@@ -296,6 +302,8 @@ module rv_priv
               tsr_q <= wdata[22];
             end
           end
+          // A mode other than Bare and Sv39 leaves satp unchanged.
+          CSR_SATP: if (wdata[62:60] == 3'b0) {sv39, asid, satp_ppn} <= {wdata[63], wdata[59:0]};
           CSR_MEDELEG:       medeleg <= wdata[15:0] & MEDELEG_MASK;
           CSR_MIDELEG:       mideleg <= wdata[11:0] & MIDELEG_MASK;
           CSR_MIE:           mie <= wdata[11:0] & MIE_MASK;

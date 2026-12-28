@@ -6,9 +6,7 @@
 module p_fetch
   import p_pkg::*;
 #(
-    parameter logic [63:0] RESET_PC = 64'h8000_0000,
-    parameter logic [63:0] RAM_BASE = 64'h8000_0000,
-    parameter logic [63:0] RAM_SIZE = 64'h20_0000
+    parameter logic [63:0] RESET_PC = 64'h8000_0000
 ) (
     input  logic          clk,
     input  logic          rst_n,
@@ -19,8 +17,8 @@ module p_fetch
 
     output logic          req_valid,
     input  logic          req_ready,
-    output logic          req_err,
-    output logic [63:0]   req_addr,
+    output logic [63:0]   req_addr,        // virtual
+    input  logic          req_page_fault,  // belongs to req_addr
     input  logic          rsp_valid,
     input  logic [63:0]   rsp_rdata,
     input  logic          rsp_err,
@@ -47,6 +45,7 @@ module p_fetch
     logic [63:2] target;
     ghr_t        ghr;
     logic [1:0]  ctr;
+    logic        page_fault;
   } pend_t;
 
   logic [63:2] pc, pc_n;
@@ -104,13 +103,12 @@ module p_fetch
   assign req_valid = !redirect && !inflight[3]
                   && 6'(ibuf_count) + {1'b0, live, 1'b0} + 6'd2 <= 6'(IBUF_DEPTH);
   assign req_addr  = {pc[63:3], 3'b000};
-  assign req_err   = req_addr - RAM_BASE >= RAM_SIZE;
   assign fire      = req_valid && req_ready;
 
   always_ff @(posedge clk) begin
     if (fire)
       pend[pend_tail] <= {pc[63:3], !(taken && !btb_q.slot), !pc[2], taken, btb_q.slot,
-                          btb_q.target, ghr, ctr_q};
+                          btb_q.target, ghr, ctr_q, req_page_fault};
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -142,6 +140,7 @@ module p_fetch
       f[i].pc          = {p.block, 1'(i), 2'b00};
       f[i].instr       = rsp_rdata[32*i+:32];
       f[i].err         = rsp_err;
+      f[i].page_fault  = p.page_fault;
       f[i].pred_taken  = p.taken && p.slot == 1'(i);
       f[i].pred_target = {p.target, 2'b00};
       f[i].ghr         = p.ghr;

@@ -58,6 +58,7 @@ module p_decode
       out[i].pc        = in[i].pc;
       out[i].instr     = in[i].instr;
       out[i].fetch_err = in[i].err;
+      out[i].page_fault = in[i].page_fault;
       out[i].dec       = d[i];
       out[i].pred_next = fix_pc[i];
       out[i].ghr       = in[i].ghr;
