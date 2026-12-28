@@ -280,15 +280,14 @@ module rv_fpu
 
   // ------------------------------------------------------------------ stage 4
   logic [7:0] lz;
+  logic [2:0][6:0] lz_part;
   logic [SumW-1:0] norm;
-  always_comb begin
-    // Shift in powers of two as long as only zeros are in front.
-    norm = mag3;
-    for (int k = 7; k >= 0; k--) begin
-      lz[k] = norm >> (SumW - (1 << k)) == '0;
-      if (lz[k]) norm = norm << (1 << k);
-    end
-  end
+  assign lz_part[2] = lzc64(mag3[SumW-1-:64]);
+  assign lz_part[1] = lzc64(mag3[SumW-65-:64]);
+  assign lz_part[0] = lzc64({mag3[SumW-129:0], {(192 - SumW) {1'b0}}});
+  assign lz = !lz_part[2][6] ? {2'd0, lz_part[2][5:0]}
+            : !lz_part[1][6] ? {2'd1, lz_part[1][5:0]} : {2'd2, lz_part[0][5:0]};
+  assign norm = mag3 << lz;
 
   logic sign4, sticky4;
   logic signed [13:0] exp4;

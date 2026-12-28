@@ -1,5 +1,6 @@
 // Cuts fetched 8-byte blocks into instructions of 2 or 4 bytes, up to two per
-// cycle. Blocks wait in a small queue; an empty queue is bypassed.
+// cycle, and expands the short ones. Blocks wait in a small queue; an empty queue
+// is bypassed.
 //
 // The first half of an instruction that continues in the next block is kept
 // aside. If fetch predicted a jump behind such a half, the prediction belongs
@@ -20,6 +21,7 @@ module p_align
     output logic [1:0]    push_n,
     output finstr_t [1:0] out
 );
+  finstr_t [1:0] cut;  // before expansion
   localparam int unsigned PtrW = $clog2(BLKQ_DEPTH);
 
   block_t mem[BLKQ_DEPTH];
@@ -53,56 +55,68 @@ module p_align
     at   = {1'b0, start};
     stop = {1'b0, b.last} + 3'd1;
     for (int i = 0; i < 2; i++) begin
-      out[i]             = '0;
-      out[i].pc          = {b.block, at[1:0], 1'b0};
-      out[i].instr       = {16'b0, parcel[at[1:0]]};
-      out[i].rvc         = 1'b1;
-      out[i].page_fault  = b.page_fault;
-      out[i].pred_target = {b.target, 1'b0};
-      out[i].bp.ghr      = b.bp.ghr;
-      out[i].bp.ras      = b.bp.ras;
-      out[i].bp.useful   = b.bp.useful;
-      out[i].bp.way      = b.bp.victim;
+      cut[i]             = '0;
+      cut[i].pc          = {b.block, at[1:0], 1'b0};
+      cut[i].instr       = {16'b0, parcel[at[1:0]]};
+      cut[i].rvc         = 1'b1;
+      cut[i].page_fault  = b.page_fault;
+      cut[i].pred_target = {b.target, 1'b0};
+      cut[i].bp.ghr      = b.bp.ghr;
+      cut[i].bp.ras      = b.bp.ras;
+      cut[i].bp.useful   = b.bp.useful;
+      cut[i].bp.way      = b.bp.victim;
       if (at != stop && !keep && !(i == 1 && b.err)) begin
         if (i == 0 && half_valid) begin
-          out[i].pc         = {half_pc, 1'b0};
-          out[i].instr      = {parcel[at[1:0]], half};
-          out[i].rvc        = 1'b0;
-          out[i].err        = b.err;
-          out[i].err_second = b.err;
+          cut[i].pc         = {half_pc, 1'b0};
+          cut[i].instr      = {parcel[at[1:0]], half};
+          cut[i].rvc        = 1'b0;
+          cut[i].err        = b.err;
+          cut[i].err_second = b.err;
           emit[i]           = 1'b1;
           at                = at + 3'd1;
         end else if (b.err) begin
-          out[i].err = 1'b1;
+          cut[i].err = 1'b1;
           emit[i]    = 1'b1;
         end else if (rvc_en && parcel[at[1:0]][1:0] != 2'b11) begin
           emit[i] = 1'b1;
           at      = at + 3'd1;
         end else if (at + 3'd1 != stop) begin
-          out[i].instr = {parcel[at[1:0] + 2'd1], parcel[at[1:0]]};
-          out[i].rvc   = 1'b0;
+          cut[i].instr = {parcel[at[1:0] + 2'd1], parcel[at[1:0]]};
+          cut[i].rvc   = 1'b0;
           emit[i]      = 1'b1;
           at           = at + 3'd2;
         end else begin
           keep           = 1'b1;
-          out[i].refetch = 1'b1;
+          cut[i].refetch = 1'b1;
           emit[i]        = b.taken;
         end
       end
-      out[i].pred_taken = emit[i] && b.taken && at == stop && !out[i].err;
+      cut[i].pred_taken = emit[i] && b.taken && at == stop && !cut[i].err;
       tail_p = at[1:0] - 2'd1;
       for (int w = 0; w < 2; w++) begin
         if (b.bp.way[w].hit && b.bp.way[w].slot == tail_p) begin
-          out[i].bp.known = 1'b1;
-          out[i].bp.way   = w == 1;
-          out[i].bp.dir   = b.bp.way[w].dir;
+          cut[i].bp.known = 1'b1;
+          cut[i].bp.way   = w == 1;
+          cut[i].bp.dir   = b.bp.way[w].dir;
         end
         if (b.bp.way[w].hit && b.bp.way[w].kind == BR_COND && b.bp.way[w].slot < tail_p)
-          out[i].bp.earlier = out[i].bp.earlier + 2'd1;
+          cut[i].bp.earlier = cut[i].bp.earlier + 2'd1;
       end
     end
     last  = at == stop || keep || b.err;
     pos_n = at[1:0];
+  end
+
+  logic [1:0][31:0] c_instr;
+  logic [1:0] c_bad;
+  for (genvar i = 0; i < 2; i++) begin : g_exp
+    rv_cexp u_cexp (.c(cut[i].instr[15:0]), .instr(c_instr[i]), .illegal(c_bad[i]));
+    always_comb begin
+      out[i]     = cut[i];
+      out[i].raw = cut[i].instr[15:0];
+      out[i].bad = cut[i].rvc && c_bad[i];
+      if (cut[i].rvc) out[i].instr = c_instr[i];
+    end
   end
 
   assign take         = valid && out_room && !flush;

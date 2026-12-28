@@ -116,8 +116,10 @@ package p_pkg;
   // Instruction with the prediction that was made for it.
   typedef struct packed {
     logic [63:0] pc;
-    logic [31:0] instr;       // as fetched; the upper half is 0 if compressed
-    logic        rvc;
+    logic [31:0] instr;       // expanded, except if it is illegal
+    logic        rvc;         // was compressed
+    logic [15:0] raw;         // the compressed instruction
+    logic        bad;         // compressed and illegal
     logic        refetch;     // not an instruction: fetch again from here
     logic        err;
     logic        err_second;  // the error is in the second half

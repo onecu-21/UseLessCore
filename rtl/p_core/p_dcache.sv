@@ -32,6 +32,7 @@ module p_dcache #(
     input  logic [63:0] req_addr,  // 8-byte aligned
     input  logic [63:0] req_wdata,
     input  logic [ 7:0] req_wstrb,
+    input  logic        rsp_kill,  // the read of the cycle before must not fetch its line
     output logic        rsp_hit,   // for the read of the cycle before
     output logic [63:0] rsp_rdata,
     output logic        rsp_wait,  // after a miss: wait for `rsp_id`, or try again at once
@@ -103,8 +104,9 @@ module p_dcache #(
   assign wb_push  = s1_valid && s1_we && !s1_hold;
   assign wr_idle  = wb_count == '0 && !(s1_valid && s1_we);
 
-  // A read right behind a write to the same word waits for the RAM update.
-  assign req_ready = !s1_hold && !(s1_valid && s1_we && !req_we && s1_addr == req_addr[63:3])
+  // A read right behind a write to the same word waits for the RAM update. The
+  // offset in the page decides, because the rest of the address comes late.
+  assign req_ready = !s1_hold && !(s1_valid && s1_we && !req_we && s1_addr[11:3] == req_addr[11:3])
                   && !(req_we && wb_count + (WbW + 1)'(s1_valid && s1_we) >= (WbW + 1)'(WB_DEPTH));
   assign accept    = req_valid && req_ready;
 
@@ -151,7 +153,7 @@ module p_dcache #(
       if (ms_match[i]) match_i = MsW'(i);
     end
   end
-  assign alloc     = s1_valid && !s1_we && !s1_unc && !hit && ms_match == '0 && !ms_valid[alloc_i];
+  assign alloc     = s1_valid && !s1_we && !s1_unc && !rsp_kill && !hit && ms_match == '0 && !ms_valid[alloc_i];
   assign unc_start = s1_valid && !s1_we && s1_unc && !unc_done;
   // If there is no room for another line, wait for the next one that arrives.
   always_comb begin

@@ -6,20 +6,25 @@
 // and otherwise waits until that store has gone to the cache. Addresses and
 // data of stores arrive separately: the store queue watches for the data
 // register itself and reads it as soon as it is ready. Stores leave
-// the queue in order after they commit. An address that arrives while no
-// other load is ready goes straight to the cache.
+// the queue in order after they commit.
 //
-// The cache answers a read in the next cycle. After a miss the load steps aside
-// until its line is there, and then it is sent again.
+// A load takes two cycles. In the first it is sent to the cache; a load whose
+// address was just computed goes at once, before anybody knows whether that
+// address is allowed or even translated. In the second cycle the cache answers
+// while the store queue is searched. If there is no result after all, because
+// of a miss, a store that is not ready, or a bad address, the dependents are
+// told so, and the load steps aside until it can be sent again. Loads that wait
+// in the queue are picked one cycle ahead.
 //
 // A load that crosses an 8-byte boundary runs as two reads, and only as the
 // oldest instruction with no older store pending. A crossing store is written
 // in two parts.
 //
 // Atomics and loads from devices run like crossing loads: as the oldest
-// instruction, with all older stores gone. SC and AMOs also own a store queue entry. It becomes known to
-// younger loads once its data is final, and is written after commit like any
-// store. A failed SC leaves an entry without strobes, which writes nothing.
+// instruction, with all older stores gone. SC and AMOs also own a store queue
+// entry. It becomes known to younger loads once its data is final, and is
+// written after commit like any store. A failed SC leaves an entry without
+// strobes, which writes nothing.
 module p_lsu
   import p_pkg::*;
 #(
@@ -52,7 +57,9 @@ module p_lsu
     output logic         sd_done,    // completes a store that has its address
     output rob_id_t      sd_done_rob,
 
-    // Computed address
+    // Computed address. `agu_try` says early that a load may be there, and only
+    // the lowest 12 bits of the address are early too.
+    input  logic         agu_try,
     input  logic         agu_valid,
     input  mem_op_t      agu_op,
     input  logic         agu_fault,  // the instruction will trap
@@ -85,6 +92,7 @@ module p_lsu
     input  logic         req_ready,
     output logic         req_we,
     output logic         req_unc,
+    output logic         rsp_kill,    // the read must not fetch a line
     output logic [63:0]  req_addr,
     output logic [63:0]  req_wdata,
     output logic [ 7:0]  req_wstrb,
@@ -121,13 +129,17 @@ module p_lsu
   } sq_ent_t;
 
   typedef struct packed {
-    logic       woken;   // dependents know already
+    logic       ok;      // the address is good
     logic       part;    // first half of a crossing load
     logic       second;
+    logic       sc;
     logic       amo;
     logic       fp;
     logic [2:0] funct3;
-    logic [2:0] offset;
+    logic [63:0] addr;
+    logic [7:0] mask;
+    logic [SQ_DEPTH-1:0] older;  // store queue entries to search
+    logic [SQ_DEPTH-1:0] upper;  // of these, the part that is younger if it wraps
     logic [$clog2(LQ_DEPTH)-1:0] lq;
     rob_id_t    rob;
     preg_t      pdst;
@@ -167,7 +179,7 @@ module p_lsu
     if (sd_valid) sq_data[sd_id] <= sd_data;
     // The atomic's own store is at the head of the queue by now.
     if (amo_calc) sq_data[sq_head[SqW-1:0]] <= amo_result;
-    if (sc_fire && !resv_hit) sq[sq_head[SqW-1:0]].strb <= '0;
+    if (sc_now && !resv_hit) sq[sq_head[SqW-1:0]].strb <= '0;
     if (agu_valid && agu_op.load)
       lq[agu_op.lq[LqW-1:0]] <= agu_ent;
   end
@@ -243,93 +255,93 @@ module p_lsu
   logic [LQ_DEPTH-1:0] lq_blocked, lq_for_data, lq_for_fill;
   logic [LQ_DEPTH-1:0][SqW-1:0] lq_blocker;
   logic [LQ_DEPTH-1:0][FillW-1:0] lq_fill;
-  logic sel_valid, direct, ld_valid;
-  logic [LqW-1:0] sel, ld_id, li;
-  logic [SqW-1:0] fi;
-  sq_id_t known_n, older_n;  // leading stores with an address / older stores
-  lq_ent_t ld;
+  logic sel_valid, pick_valid, direct, ld_valid;
+  logic [LqW-1:0] sel, pick_id, ld_id, li;
+  sq_id_t known_n, known_n_next, older_n;  // leading stores with an address / older stores
+  lq_ent_t pick, ld;
 
   // known_end: up to here all stores have an address. It is found one cycle
   // ahead. That is safe: a store keeps its address, and after a flush the
-  // value is right again before a new store can be in the queue.
-  sq_id_t known_end, known_end_n;
-  logic [SQ_DEPTH-1:0] known_now;
+  // value is right again before a new store can be in the queue. The address
+  // that arrives now comes late, so both cases are worked out.
+  sq_id_t known_end;
+  sq_id_t [1:0] known_end_n;
+  logic [1:0][SQ_DEPTH-1:0] known_now;
   logic [SqW-1:0] si;
   always_comb begin
-    known_now = sq_known;
-    if (agu_valid && agu_op.store && !agu_op.load) known_now[agu_op.sq[SqW-1:0]] = 1'b1;
-    known_end_n = sq_tail;
-    for (int o = SQ_DEPTH - 1; o >= 0; o--) begin
-      si = sq_head[SqW-1:0] + SqW'(o);
-      if (sq_id_t'(o) < sq_count && !known_now[si]) known_end_n = sq_head + sq_id_t'(o);
+    known_now = {sq_known, sq_known};
+    known_now[1][agu_op.sq[SqW-1:0]] = 1'b1;
+    for (int k = 0; k < 2; k++) begin
+      known_end_n[k] = sq_tail;
+      for (int o = SQ_DEPTH - 1; o >= 0; o--) begin
+        si = sq_head[SqW-1:0] + SqW'(o);
+        if (sq_id_t'(o) < sq_count && !known_now[k][si]) known_end_n[k] = sq_head + sq_id_t'(o);
+      end
     end
   end
-  assign known_n = known_end - sq_head;
+  assign known_n      = known_end - sq_head;
+  assign known_n_next = known_end_n[0] - sq_head;
 
+  // What blocks a load may end right now.
+  logic [LQ_DEPTH-1:0] unblock;
+  always_comb begin
+    for (int i = 0; i < LQ_DEPTH; i++)
+      unblock[i] = lq_for_fill[i] ? fill[lq_fill[i]]
+                 : lq_for_data[i] ? sd_valid && sd_id == lq_blocker[i]
+                 : st_last && sq_head[SqW-1:0] == lq_blocker[i];
+  end
+
+  // Pick a load for the next cycle: the oldest that can go on, but not the one
+  // that is being sent now.
   always_comb begin
     sel_valid = 1'b0;
     sel       = '0;
     for (int o = LQ_DEPTH - 1; o >= 0; o--) begin
       li = lq_head[LqW-1:0] + LqW'(o);
-      if (lq_id_t'(o) < lq_count && lq_known[li] && !lq_done[li] && !lq_blocked[li]
+      if (lq_id_t'(o) < lq_count && lq_known[li] && !lq_done[li] && (!lq_blocked[li] || unblock[li])
+          && !(pick_valid && pick_id == li)
           && !(lq[li].atomic && lq[li].funct5 != 5'b00010 && !sq_filled[sq_head[SqW-1:0]])
           && (lq[li].split || lq[li].atomic || lq[li].io ? lq[li].rob == rob_head && lq[li].sq == sq_head
-                           : sq_id_t'(lq[li].sq - sq_head) <= known_n)) begin
+                           : sq_id_t'(lq[li].sq - sq_head) <= known_n_next)) begin
         sel_valid = 1'b1;
         sel       = li;
       end
     end
   end
-  assign direct   = agu_valid && agu_op.load && !agu_fault && !agu_op.atomic && !agu_io && !agu_ent.split
-                 && sq_id_t'(agu_op.sq - sq_head) <= known_n;
-  assign ld_valid = sel_valid || direct;
-  assign ld_id    = sel_valid ? sel : agu_op.lq[LqW-1:0];
-  assign ld       = sel_valid ? lq[sel] : agu_ent;
-  assign older_n = ld.sq - sq_head;
-
-  // ---------------------------------------------------------------- forwarding
-  logic conflict, covered, block;
-  logic [SqW-1:0] fwd_id;
-  logic [63:0] fwd_data;
-  logic [7:0] ov_lo, ov_hi;
-  always_comb begin
-    conflict = 1'b0;
-    covered  = 1'b0;
-    fwd_id   = '0;
-    ov_lo    = '0;
-    ov_hi    = '0;
-    for (int o = 0; o < SQ_DEPTH; o++) begin  // oldest first: the youngest wins
-      fi    = sq_head[SqW-1:0] + SqW'(o);
-      ov_lo = sq[fi].word == ld.addr[63:3] ? sq[fi].strb[7:0] & ld.mask : '0;
-      ov_hi = sq[fi].word2 == ld.addr[63:3] ? sq[fi].strb[15:8] & ld.mask : '0;
-      if (sq_id_t'(o) < older_n && (ov_lo | ov_hi) != '0) begin
-        conflict = 1'b1;
-        covered  = ov_lo == ld.mask || ov_hi == ld.mask;
-        fwd_id   = fi;
-      end
-    end
+  always_ff @(posedge clk) begin
+    pick_id <= sel;
+    pick    <= lq[sel];
   end
-  assign fwd_data = sq_data[fwd_id];
+
+  assign direct   = agu_try && !pick_valid && !agu_op.atomic && !agu_ent.split
+                 && sq_id_t'(agu_op.sq - sq_head) <= known_n;
+  assign ld_valid = pick_valid || direct;
+  assign ld_id    = pick_valid ? pick_id : agu_op.lq[LqW-1:0];
+  assign ld       = pick_valid ? pick : agu_ent;
+  assign older_n  = ld.sq - sq_head;
 
   // -------------------------------------------------------------- cache access
-  rsp_ent_t re;     // the read that the cache answers now
-  logic re_valid, re_miss;
-  logic is_sc, sc_fire, ld_req, ld_fire, ld_fwd, ld_now, ld_half;
+  rsp_ent_t re;     // the load whose result is due now
+  logic re_valid, re_sent;
+  logic is_sc, ld_req, ld_fire, ld_half;
   logic st_pend, st_req, st_fire, st_half, st_split, st_last;
   sq_ent_t st;
   logic [63:0] st_data;
+  logic [SQ_DEPTH-1:0] ld_older, ld_upper;
+  logic [SqW-1:0] oi;
 
-  assign is_sc    = ld.atomic && ld.funct5 == 5'b00011;
-  assign ld_req   = ld_valid && !flush.valid && !is_sc && !conflict;
-  assign ld_fire  = ld_req && req_ready;
-  // The result register is shared with cache answers, which cannot wait.
-  assign ld_fwd   = ld_valid && !flush.valid && conflict && covered && sq_filled[fwd_id] && !re_valid;
-  // Not if the event it would wait for happens right now
-  assign block    = ld_valid && conflict && !is_sc
-                 && (covered ? !sq_filled[fwd_id] && !(sd_valid && sd_id == fwd_id)
-                             : !(st_last && sq_head[SqW-1:0] == fwd_id));
-  assign sc_fire  = sel_valid && !flush.valid && is_sc && !re_valid;
-  assign ld_now   = ld_fwd || sc_fire;
+  // A read that the cache does not accept counts as a miss: this is known too
+  // late to stop the wake-up.
+  assign is_sc   = ld.atomic && ld.funct5 == 5'b00011;
+  assign ld_fire = ld_valid && !flush.valid;
+  assign ld_req  = ld_fire && !is_sc;
+  always_comb begin
+    for (int i = 0; i < SQ_DEPTH; i++) begin
+      oi          = SqW'(i) - sq_head[SqW-1:0];
+      ld_older[i] = {1'b0, oi} < older_n;
+      ld_upper[i] = SqW'(i) < ld.sq[SqW-1:0];
+    end
+  end
 
   assign st       = sq[sq_head[SqW-1:0]];
   assign st_data  = sq_data[sq_head[SqW-1:0]];
@@ -341,13 +353,45 @@ module p_lsu
 
   assign req_valid = ld_req || st_req;
   assign req_we    = !ld_req;
-  assign req_unc   = ld_req && ld.io;
+  assign req_unc   = ld_req && pick_valid && pick.io;
   always_comb begin
     for (int b = 0; b < 8; b++) req_wdata[8*b+:8] = st_data[8*(3'(b)-st.offset)+:8];
   end
   assign req_wstrb = st_half ? st.strb[15:8] : st.strb[7:0];
   assign req_addr  = {ld_req ? (ld.split && ld_half ? ld.word2 : ld.addr[63:3])
                              : (st_half ? st.word2 : st.word), 3'b000};
+
+  // ------------------------------------------------------------- store search
+  logic conflict, covered, fwd_ok, block, any_up;
+  logic [SQ_DEPTH-1:0] overlap, covers;
+  logic [SqW-1:0] fwd_id;
+  logic [63:0] fwd_data;
+  logic [7:0] ov_lo, ov_hi;
+  always_comb begin
+    ov_lo = '0;
+    ov_hi = '0;
+    for (int i = 0; i < SQ_DEPTH; i++) begin
+      ov_lo      = sq[i].word == re.addr[63:3] ? sq[i].strb[7:0] & re.mask : '0;
+      ov_hi      = sq[i].word2 == re.addr[63:3] ? sq[i].strb[15:8] & re.mask : '0;
+      overlap[i] = re.older[i] && (ov_lo | ov_hi) != '0;
+      covers[i]  = ov_lo == re.mask || ov_hi == re.mask;
+    end
+    // The youngest one wins. Seen from the load, the entries below its own
+    // position are younger than the ones above it.
+    any_up = (overlap & re.upper) != '0;
+    fwd_id = '0;
+    for (int i = 0; i < SQ_DEPTH; i++)
+      if (overlap[i] && (re.upper[i] || !any_up)) fwd_id = SqW'(i);
+  end
+  assign conflict = overlap != '0;
+  assign covered  = covers[fwd_id];
+  assign fwd_data = sq_data[fwd_id];
+  assign fwd_ok   = covered && sq_filled[fwd_id];
+  // Not if the event it would wait for happens right now
+  assign block    = re_valid && re.ok && conflict && !fwd_ok
+                 && (covered ? !(sd_valid && sd_id == fwd_id)
+                             : !(st_last && sq_head[SqW-1:0] == fwd_id));
+  assign rsp_kill = !re.ok || conflict;
 
   // ------------------------------------------------------------------- atomics
   // The reservation is the exact address of the last LR. Nothing but an SC
@@ -356,10 +400,10 @@ module p_lsu
   logic [63:0] resv_addr, amo_rs2, amo_result;
   logic [4:0] amo_op;
 
-  assign resv_hit = resv_valid && resv_addr == ld.addr;
+  assign resv_hit = resv_valid && resv_addr == re.addr;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) resv_valid <= 1'b0;
-    else if (sc_fire) resv_valid <= 1'b0;
+    else if (sc_now) resv_valid <= 1'b0;
     else if (ld_fire && ld.atomic && ld.funct5 == 5'b00010) resv_valid <= 1'b1;
   end
   always_ff @(posedge clk) begin
@@ -375,23 +419,22 @@ module p_lsu
   rv_amo_alu u_amo (.funct5(amo_op), .mem(wb_data), .rs2(amo_rs2), .result(amo_result));
 
   // ------------------------------------------------------------------- results
-  logic rsp_live;
+  logic have, rsp_live, sc_now;
   logic [63:0] first, raw, res;
-  logic [2:0] res_f3;
 
-  assign re_miss  = re_valid && !rsp_hit;
-  assign rsp_live = re_valid && rsp_hit && !re.part && !killed(flush, re.rob, rob_head);
+  assign have     = re.ok && (re.sc || (conflict ? fwd_ok : rsp_hit));
+  assign sc_now   = re_valid && re.sc;  // the oldest instruction: no flush can kill it
+  assign rsp_live = re_valid && have && !re.part && !killed(flush, re.rob, rob_head);
 
   always_comb begin
-    if (sc_fire) raw = {63'b0, !resv_hit};
-    else if (ld_fwd) raw = 64'({2{fwd_data}} >> {ld.addr[2:0] - sq[fwd_id].offset, 3'b000});
-    else raw = 64'({rsp_rdata, re.second ? first : rsp_rdata} >> {re.offset, 3'b000});
-    res_f3 = ld_now ? ld.funct3 : re.funct3;
-    case (res_f3)
+    if (re.sc) raw = {63'b0, !resv_hit};
+    else if (conflict) raw = 64'({2{fwd_data}} >> {re.addr[2:0] - sq[fwd_id].offset, 3'b000});
+    else raw = 64'({rsp_rdata, re.second ? first : rsp_rdata} >> {re.addr[2:0], 3'b000});
+    case (re.funct3)
       3'd0: res = {{56{raw[7]}}, raw[7:0]};
       3'd1: res = {{48{raw[15]}}, raw[15:0]};
       // Single precision fills the upper half with ones.
-      3'd2: res = {{32{raw[31] || (ld_now ? ld.fp : re.fp)}}, raw[31:0]};
+      3'd2: res = {{32{raw[31] || re.fp}}, raw[31:0]};
       3'd4: res = {56'b0, raw[7:0]};
       3'd5: res = {48'b0, raw[15:0]};
       3'd6: res = {32'b0, raw[31:0]};
@@ -399,27 +442,23 @@ module p_lsu
     endcase
   end
 
-  // There is one wake-up per cycle. A result that has not used one yet goes
-  // first; then a load that is sent in the same cycle wakes nobody until it
-  // is back. The same goes for loads in two parts.
-  logic late_wake, spec, spec_q;
-  preg_t spec_pdst;
-  assign late_wake   = rsp_live && re.rd_we && !re.woken;
-  assign spec        = ld_fire && ld.rd_we && !ld.split && !late_wake;
-  assign wake        = ld_now ? ld.rd_we : late_wake || spec;
-  assign wake_pdst   = late_wake && !ld_now ? re.pdst : ld.pdst;
-  assign cancel      = spec_q && !rsp_hit;
-  assign cancel_pdst = spec_pdst;
+  // Dependents wake up when the last part of a load is sent.
+  logic spec_q;
+  assign wake        = ld_fire && ld.rd_we && !(ld.split && !ld_half);
+  assign wake_pdst   = ld.pdst;
+  assign cancel      = spec_q && !have;
+  assign cancel_pdst = re.pdst;
 
   always_ff @(posedge clk) begin
-    spec_pdst <= ld.pdst;
-    wb_we   <= ld_now ? ld.rd_we : rsp_live && re.rd_we;
-    wb_pdst <= ld_now ? ld.pdst : re.pdst;
-    wb_rob  <= ld_now ? ld.rob : re.rob;
+    wb_we   <= re.rd_we;
+    wb_pdst <= re.pdst;
+    wb_rob  <= re.rob;
     wb_data <= res;
-    if (rsp_hit && re.part) first <= rsp_rdata;
-    re <= {spec, ld.split && !ld_half, ld.split && ld_half, ld.atomic && ld.funct5 != 5'b00010, ld.fp,
-           ld.funct3, ld.addr[2:0], ld_id, ld.rob, ld.pdst, ld.rd_we};
+    if (re_valid && have && re.part) first <= rsp_rdata;
+    re <= {pick_valid || (agu_valid && !agu_fault && !agu_io), ld.split && !ld_half,
+           ld.split && ld_half, is_sc, ld.atomic && ld.funct5 != 5'b00010 && !is_sc, ld.fp, ld.funct3,
+           ld.addr, ld.mask, ld_older, ld_upper, ld_id, ld.rob, ld.pdst, ld.rd_we};
+    re_sent <= req_ready;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -444,40 +483,38 @@ module p_lsu
       wb_valid <= 1'b0;
       amo_calc <= 1'b0;
       spec_q   <= 1'b0;
+      pick_valid <= 1'b0;
     end else begin
-      spec_q    <= spec;
-      known_end <= known_end_n;
-      wb_valid <= ld_now || rsp_live;
+      spec_q     <= wake;
+      pick_valid <= sel_valid && !flush.valid;
+      known_end  <= known_end_n[agu_valid && agu_op.store && !agu_op.load];
+      wb_valid <= rsp_live;
       amo_calc <= rsp_live && re.amo;
 
       if (agu_valid && agu_op.store && !agu_op.load) sq_known[agu_op.sq[SqW-1:0]] <= 1'b1;
-      if (sc_fire || amo_calc) sq_known[sq_head[SqW-1:0]] <= 1'b1;
-      if (agu_valid && agu_op.load) begin
-        lq_known[agu_op.lq[LqW-1:0]] <= 1'b1;
-        lq_done[agu_op.lq[LqW-1:0]]  <= agu_fault;
-      end
-      for (int i = 0; i < LQ_DEPTH; i++) begin
-        if (lq_for_fill[i] ? fill[lq_fill[i]]
-            : lq_for_data[i] ? sd_valid && sd_id == lq_blocker[i]
-            : st_last && sq_head[SqW-1:0] == lq_blocker[i]) lq_blocked[i] <= 1'b0;
-      end
-      if (agu_valid && agu_op.load) lq_blocked[agu_op.lq[LqW-1:0]] <= 1'b0;
+      if (sc_now || amo_calc) sq_known[sq_head[SqW-1:0]] <= 1'b1;
+      for (int i = 0; i < LQ_DEPTH; i++) if (unblock[i]) lq_blocked[i] <= 1'b0;
+      // Send it again if there was no result, or go on with the second half. If
+      // the load was killed its entry may be free, but it cannot be in use again
+      // yet.
+      if (re_valid && re.ok && (!have || re.part)) lq_done[re.lq] <= 1'b0;
       if (block) begin
-        lq_blocked[ld_id]  <= 1'b1;
-        lq_for_fill[ld_id] <= 1'b0;
-        lq_for_data[ld_id] <= covered;
-        lq_blocker[ld_id]  <= fwd_id;
-      end
-      if (ld_now || ld_fire) lq_done[ld_id] <= 1'b1;
-      // Send it again after a miss, or go on with the second half. If the load
-      // was killed its entry may be free, but it cannot be in use again yet.
-      if (re_miss || (re_valid && re.part)) lq_done[re.lq] <= 1'b0;
-      if (re_miss && rsp_wait && !fill[rsp_id]) begin
+        lq_blocked[re.lq]  <= 1'b1;
+        lq_for_fill[re.lq] <= 1'b0;
+        lq_for_data[re.lq] <= covered;
+        lq_blocker[re.lq]  <= fwd_id;
+      end else if (re_valid && re.ok && re_sent && !have && !conflict && rsp_wait && !fill[rsp_id]) begin
         lq_blocked[re.lq]  <= 1'b1;
         lq_for_fill[re.lq] <= 1'b1;
         lq_fill[re.lq]     <= rsp_id;
       end
-      if (rsp_hit && (re.part || re.second)) ld_half <= re.part;
+      if (re_valid && have && (re.part || re.second)) ld_half <= re.part;
+      if (pick_valid && ld_fire) lq_done[pick_id] <= 1'b1;
+      if (agu_valid && agu_op.load) begin
+        lq_known[agu_op.lq[LqW-1:0]]   <= 1'b1;
+        lq_done[agu_op.lq[LqW-1:0]]    <= agu_fault || (direct && ld_fire && !agu_io);
+        lq_blocked[agu_op.lq[LqW-1:0]] <= 1'b0;
+      end
       if (st_fire) st_half <= st_split && !st_half;
 
       // New entries, at most one per slot
@@ -505,14 +542,14 @@ module p_lsu
   end
 
   logic unused;
-  assign unused = &{1'b0, agu_op};
+  assign unused = &{1'b0, agu_op, ld};
 
   assert property (@(posedge clk) disable iff (!rst_n) lq_count <= lq_id_t'(LQ_DEPTH));
   assert property (@(posedge clk) disable iff (!rst_n) sq_count <= sq_id_t'(SQ_DEPTH));
   assert property (@(posedge clk) disable iff (!rst_n) known_n <= sq_id_t'(SQ_DEPTH));
   // An atomic changes its store before that store can be written.
   assert property (@(posedge clk) disable iff (!rst_n)
-                   sc_fire || amo_calc |-> sq_count != '0 && !st_pend);
+                   sc_now || amo_calc |-> sq_count != '0 && !st_pend);
   assert property (@(posedge clk) disable iff (!rst_n) rsp_hit |-> re_valid);
   // A committed store has everything.
   assert property (@(posedge clk) disable iff (!rst_n)
@@ -521,5 +558,5 @@ module p_lsu
                    sq_id_t'(sq_cmt - sq_head) <= sq_count);
   // A device register may change when it is read.
   assert property (@(posedge clk) disable iff (!rst_n)
-                   req_unc |-> ld.rob == rob_head && ld.sq == sq_head);
+                   req_unc |-> pick_valid && ld.rob == rob_head && ld.sq == sq_head);
 endmodule

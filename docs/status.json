@@ -25,6 +25,7 @@
     {"id": "P8", "core": "P-core", "what": "안정화와 튜닝", "state": "done"},
     {"id": "E3", "core": "E-core", "what": "A, 특권 구조, Sv39, C, F, D", "state": "done"},
     {"id": "E4", "core": "E-core", "what": "L1 캐시", "state": "done"},
-    {"id": "P9", "core": "P-core", "what": "미스 중에도 계속 일하는 데이터 캐시", "state": "done"}
+    {"id": "P9", "core": "P-core", "what": "미스 중에도 계속 일하는 데이터 캐시", "state": "done"},
+    {"id": "P10", "core": "P-core", "what": "클록: 가장 긴 경로 줄이기", "state": "done"}
   ]
 }

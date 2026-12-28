@@ -24,15 +24,13 @@ module rv_fdiv
     output fflags_t     flags
 );
   localparam int unsigned FracW = 56;  // digits after the first
-  typedef enum logic [2:0] {IDLE, PREP, ITER, ROUND, DONE} state_e;
+  typedef enum logic [2:0] {IDLE, UNPACK, PREP, ITER, NORM, ROUND, DONE} state_e;
   state_e state;
 
   logic sq, dbl;
   logic [2:0] mode;
   logic [63:0] ra, rb;
   fp_t ua, ub;
-  assign ua = unpack(ra, dbl);
-  assign ub = unpack(rb, dbl);
 
   // Results that need no calculation
   logic special, sign;
@@ -89,10 +87,10 @@ module rv_fdiv
   end
 
   fp_res_t rounded;
-  logic msb;
+  logic msb, sticky;
+  logic [63:0] man;
   assign msb     = quo[FracW];
-  assign rounded = round(sign, msb ? exp : exp - 14'sd1,
-                         msb ? {quo[FracW:0], 7'b0} : {quo[FracW-1:0], 8'b0}, rem != '0, dbl, mode);
+  assign rounded = round(sign, exp, man, sticky, dbl, mode);
 
   assign busy = state != IDLE;
   assign done = state == DONE;
@@ -100,9 +98,11 @@ module rv_fdiv
     if (!rst_n) state <= IDLE;
     else begin
       case (state)
-        IDLE:    if (start) state <= PREP;
+        IDLE:    if (start) state <= UNPACK;
+        UNPACK:  state <= PREP;
         PREP:    state <= special ? DONE : ITER;
-        ITER:    if (count == 6'd1) state <= ROUND;
+        ITER:    if (count == 6'd1) state <= NORM;
+        NORM:    state <= ROUND;
         ROUND:   state <= DONE;
         default: if (take) state <= IDLE;
       endcase
@@ -117,6 +117,10 @@ module rv_fdiv
         sq   <= is_sqrt;
         dbl  <= d;
         mode <= rm;
+      end
+      UNPACK: begin
+        ua <= unpack(ra, dbl);
+        ub <= unpack(rb, dbl);
       end
       PREP: begin
         exp    <= sq ? 14'(exp_a >>> 1) : 14'(ua.exp) - 14'(ub.exp);
@@ -133,6 +137,11 @@ module rv_fdiv
         quo   <= quo_n;
         digit <= digit_n;
         count <= count - 6'd1;
+      end
+      NORM: begin
+        exp    <= msb ? exp : exp - 14'sd1;
+        man    <= msb ? {quo[FracW:0], 7'b0} : {quo[FracW-1:0], 8'b0};
+        sticky <= rem != '0;
       end
       ROUND: begin
         result <= rounded.bits;

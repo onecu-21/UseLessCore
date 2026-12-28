@@ -85,8 +85,6 @@ module p_core
   logic [$clog2(BLKQ_DEPTH):0] blkq_count;
   dop_t [1:0] d_data, uq_data;
   uop_t [1:0] u;
-  logic [$clog2(IBUF_DEPTH):0] ib_count;
-  logic [$clog2(UOPQ_DEPTH):0] uq_count;
   logic uq_room, ic_inval;
 
   // Mispredicted branch, one cycle after it executed
@@ -203,12 +201,11 @@ module p_core
       .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
   );
 
-  assign ib_room = ib_count <= ($clog2(IBUF_DEPTH) + 1)'(IBUF_DEPTH - 2);
   p_fifo2 #(
       .W($bits(finstr_t)), .DEPTH(IBUF_DEPTH)
   ) u_ibuf (
       .clk, .rst_n, .flush(fe_redirect), .push_n(f_push), .push_data(f_data),
-      .pop_n(ib_pop), .valid(ib_valid), .data(ib_data), .count(ib_count)
+      .pop_n(ib_pop), .valid(ib_valid), .data(ib_data), .room(ib_room)
   );
 
   p_decode u_decode (
@@ -219,12 +216,11 @@ module p_core
       .redirect(d_redirect), .redirect_to(d_redirect_to), .train(d_train)
   );
 
-  assign uq_room = uq_count <= ($clog2(UOPQ_DEPTH) + 1)'(UOPQ_DEPTH - 2);
   p_fifo2 #(
       .W($bits(dop_t)), .DEPTH(UOPQ_DEPTH)
   ) u_uopq (
       .clk, .rst_n, .flush(flush.valid), .push_n(uq_push), .push_data(d_data),
-      .pop_n(uq_pop), .valid(uq_valid), .data(uq_data), .count(uq_count)
+      .pop_n(uq_pop), .valid(uq_valid), .data(uq_data), .room(uq_room)
   );
 
   // ---------------------------------------------------------------- dispatch
@@ -639,20 +635,22 @@ module p_core
   // ------------------------------------------------------------------ memory
   // The address is computed in the execute stage and checked one cycle later.
   // It stays there while its translation is missing, and holds back the port.
-  logic m_valid, m_live, m_hold, m_known, m_done, m_go, m_second;
+  logic m_valid, m_live, m_hold, m_known, m_done, m_go, m_second, m_new;
   mem_op_t m_op;
   iq_tag_t m_tag;
-  logic [63:0] m_addr, m_first;
-  logic [63:12] m_page2;  // the page after the one of m_addr
+  logic [63:0] m_addr;
+  logic [63:12] m_first;  // physical, of a crossing access
+  logic m_bad, m_bad_pf;  // its first page failed
   logic [12:0] m_last;    // last byte, relative to the first page
   logic m_has_data, sd_done;
   rob_id_t sd_done_rob;
   logic [2:0] m_len;  // access size - 1
+  logic [63:0] m_sum;
   logic [11:6] m_end;
   logic [55:12] m_ppn;
   logic m_split, m_odd, m_bad_amo, m_io, m_hit, m_perm, m_wf_hit, m_pf, m_af, m_pmp_ok, m_fault;
   logic [1:0] cmt_loads, cmt_stores;
-  logic dc_req_valid, dc_req_ready, dc_req_we, dc_req_unc, dc_rsp_hit, dc_rsp_wait;
+  logic dc_req_valid, dc_req_ready, dc_req_we, dc_req_unc, dc_rsp_kill, dc_rsp_hit, dc_rsp_wait;
   logic [2:0] dc_rsp_id;
   logic [4:0] dc_fill;
   logic [63:0] dc_req_addr, dc_req_wdata, dc_rsp_rdata;
@@ -662,8 +660,10 @@ module p_core
     if (!rst_n) begin
       m_valid  <= 1'b0;
       m_second <= 1'b0;
+      m_new    <= 1'b0;
     end else begin
       m_valid  <= m_hold ? m_live : x_live[2];
+      m_new    <= !m_hold;
       m_second <= m_hold && (m_second || m_known);
     end
   end
@@ -671,11 +671,16 @@ module p_core
     if (!m_hold) begin
       m_op   <= x_mem;
       m_tag  <= x_tag[2];
-      m_addr <= x_a[2] + {{52{x_mem.imm[11]}}, x_mem.imm};
+      m_addr <= m_sum;
+      m_va   <= m_sum;
+    end else if (m_known && !m_second) m_va <= {m_addr[63:12] + 1'b1, 12'b0};
+    if (!m_second) begin
+      m_first  <= m_pa[63:12];
+      m_bad    <= m_pf || m_af;
+      m_bad_pf <= m_pf;
     end
-    if (!m_second) m_first <= m_pa;
-    m_page2 <= m_addr[63:12] + 1'b1;
   end
+  assign m_sum  = x_a[2] + {{52{x_mem.imm[11]}}, x_mem.imm};
   assign m_live = m_valid && !killed(flush, m_tag.rob, rob_head);
 
   always_comb begin
@@ -690,8 +695,8 @@ module p_core
   assign m_split = m_last[12];
   assign m_odd   = (m_addr[2:0] & m_len) != '0;
 
-  // An access that crosses a page is checked in two steps, page by page.
-  assign m_va  = m_second ? {m_page2, 12'b0} : m_addr;
+  // An access that crosses a page is checked in two steps, page by page: m_va
+  // is the address of the step. The first failure counts.
   assign m_end = m_split && !m_second ? 6'h3f : m_last[11:6];
   rv_tlb #(
       .ENTRIES(DTLB_DEPTH)
@@ -716,8 +721,8 @@ module p_core
   assign m_io      = in_region(m_pa, IO_BASE, IO_SIZE);
   assign m_af      = m_bad_amo || !m_pmp_ok || !(m_io || in_region(m_pa, RAM_BASE, RAM_SIZE))
                   || (d_xlate && !m_hit) || (m_io && (m_op.atomic || m_odd));
-  assign m_fault   = m_pf || m_af;
-  assign m_done    = m_known && (m_fault || !m_split || m_second);
+  assign m_fault   = m_pf || m_af || (m_second && m_bad);
+  assign m_done    = m_known && (!m_split || m_second);
   assign m_hold    = m_valid && !m_done;
   assign m_go      = m_live && m_done;
   assign d_walk    = m_live && !m_known;
@@ -729,15 +734,15 @@ module p_core
       .room(ls_room), .lq_tail, .sq_tail, .disp_load(go & is_load), .disp_store(go & is_store),
       .disp_ps2(ps2), .disp_rdy2(rdy2), .disp_rob(rob_id), .wake_valid, .wake_preg,
       .sd_preg, .sd_data(r_b[2]), .sd_done, .sd_done_rob,
-      .agu_valid(m_go), .agu_op(m_op), .agu_fault(m_fault), .agu_io(m_io),
-      .agu_addr(m_second ? m_first : m_pa),
+      .agu_try(m_valid && m_new && m_op.load), .agu_valid(m_go), .agu_op(m_op), .agu_fault(m_fault), .agu_io(m_io),
+      .agu_addr({m_second ? m_first : m_pa[63:12], m_addr[11:0]}),
       .agu_word2(m_second ? m_pa[63:3] : m_pa[63:3] + 61'd1),
       .agu_has_data(m_has_data), .agu_rob(m_tag.rob), .agu_pdst(m_tag.pdst), .agu_rd_we(m_tag.rd_we),
       .cmt_loads, .cmt_stores, .sq_empty,
       .wake(ld_next_we), .wake_pdst(ld_next_pdst), .cancel(ld_cancel), .cancel_pdst(ld_cancel_preg),
       .wb_valid, .wb_we, .wb_pdst, .wb_rob, .wb_data,
       .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_unc(dc_req_unc),
-      .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
+      .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb), .rsp_kill(dc_rsp_kill),
       .rsp_hit(dc_rsp_hit), .rsp_rdata(dc_rsp_rdata), .rsp_wait(dc_rsp_wait), .rsp_id(dc_rsp_id),
       .fill(dc_fill)
   );
@@ -747,7 +752,7 @@ module p_core
   ) u_dcache (
       .clk, .rst_n, .wr_idle(dc_wr_idle),
       .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_unc(dc_req_unc),
-      .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb),
+      .req_addr(dc_req_addr), .req_wdata(dc_req_wdata), .req_wstrb(dc_req_wstrb), .rsp_kill(dc_rsp_kill),
       .rsp_hit(dc_rsp_hit), .rsp_rdata(dc_rsp_rdata), .rsp_wait(dc_rsp_wait), .rsp_id(dc_rsp_id),
       .fill(dc_fill),
       .m_req_valid(d_req_valid), .m_req_ready(d_req_ready), .m_req_we(d_req_we),
@@ -774,9 +779,10 @@ module p_core
     cand[0].tval  = b_exc ? b_target : {32'b0, b.instr};
     cand[1].valid = m_go && m_fault;
     cand[1].rob   = m_tag.rob;
-    cand[1].cause = m_op.store ? (m_pf ? CAUSE_STORE_PAGE : CAUSE_STORE_ACCESS)
-                               : (m_pf ? CAUSE_LOAD_PAGE : CAUSE_LOAD_ACCESS);
-    cand[1].tval  = m_va;
+    cand[1].cause = m_op.store ? CAUSE_STORE_ACCESS : CAUSE_LOAD_ACCESS;
+    if (m_second && m_bad ? m_bad_pf : m_pf)
+      cand[1].cause = m_op.store ? CAUSE_STORE_PAGE : CAUSE_LOAD_PAGE;
+    cand[1].tval  = m_second && m_bad ? m_addr : m_va;
 
     exc_n = exc;
     if (killed(flush, exc.rob, rob_head)) exc_n.valid = 1'b0;
@@ -813,8 +819,8 @@ module p_core
   logic c_fs_dirty;
   rob_ent_t [1:0] rob_new;
   rob_id_t head1;
-  logic trap, commit_flush, instret_written;
-  logic [63:0] trap_vector, mepc, sepc;
+  logic trap, commit_flush, cf_valid, instret_written;
+  logic [63:0] trap_vector, mepc, sepc, cf_pc;
 
   always_comb begin
     for (int i = 0; i < 2; i++) begin
@@ -843,7 +849,7 @@ module p_core
 
   always_comb begin
     logic ready0;
-    ready0     = rob_count != '0 && done[rob_head[RobW-1:0]];
+    ready0     = rob_count != '0 && done[rob_head[RobW-1:0]] && !cf_valid;
     trap       = ready0 && exc.valid && exc.rob == rob_head;
     c_valid[0] = ready0 && !trap;
     // Slot 1 may be on the wrong path of a branch that was just resolved.
@@ -868,18 +874,26 @@ module p_core
   end
 
   assign ic_inval     = c_valid[0] && c_ent[0].fence_i;
+  // Takes effect one cycle later, like a mispredicted branch. Nothing commits then.
   assign commit_flush = trap || (c_valid[0] && (c_ent[0].mret || c_ent[0].sret || c_ent[0].resync));
 
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) cf_valid <= 1'b0;
+    else cf_valid <= commit_flush;
+  end
+  always_ff @(posedge clk) begin
+    cf_pc <= trap ? trap_vector : c_ent[0].mret ? mepc : c_ent[0].sret ? sepc : c_ent[0].pc + 64'd4;
+  end
   always_comb begin
-    flush.valid = commit_flush || br.valid;
-    flush.all   = commit_flush;
+    flush.valid = cf_valid || br.valid;
+    flush.all   = cf_valid;
     flush.rob   = br.rob;
     flush.ck    = br.ck;
     flush_to = br.to;
-    if (commit_flush) begin
+    if (cf_valid) begin
       flush_to.restore = 1'b0;
       flush_to.nopred  = 1'b0;
-      flush_to.pc      = trap ? trap_vector : c_ent[0].mret ? mepc : c_ent[0].sret ? sepc : c_ent[0].pc + 64'd4;
+      flush_to.pc      = cf_pc;
     end
   end
 
@@ -899,7 +913,7 @@ module p_core
     end else begin
       exc      <= exc_n;
       rob_head <= rob_head + rob_id_t'(c_valid[0]) + rob_id_t'(c_valid[1]);
-      if (flush.all) rob_tail <= rob_head + rob_id_t'(c_valid[0]);
+      if (flush.all) rob_tail <= rob_head;
       else if (flush.valid) rob_tail <= br.rob + 1'b1;
       else rob_tail <= rob_tail + rob_id_t'(go[0]) + rob_id_t'(go[1]);
 

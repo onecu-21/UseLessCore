@@ -23,20 +23,24 @@ module p_decode
     output train_t        train       // direct jumps that fetch did not know
 );
   dec_t [1:0] raw, d;
-  logic [1:0] call, ret, fix, take, c_bad;
-  logic [1:0][31:0] c_instr, instr;
+  logic [1:0] call, ret, fix, take;
+  logic [1:0][31:0] instr;
   logic [1:0][63:0] seq, direct, fix_pc;
   logic take0, take1;
 
+  // a + b == s, without a carry chain
+  function automatic logic adds_to(input logic [63:0] a, input logic [63:0] b,
+                                   input logic [63:0] s);
+    return (a ^ b ^ s) == {(a[62:0] & b[62:0]) | ((a[62:0] | b[62:0]) & ~s[62:0]), 1'b0};
+  endfunction
+
   for (genvar i = 0; i < 2; i++) begin : g_dec
-    rv_cexp u_cexp (
-        .c(in[i].instr[15:0]), .instr(c_instr[i]), .illegal(c_bad[i]));
-    assign instr[i] = in[i].rvc ? c_instr[i] : in[i].instr;
+    assign instr[i] = in[i].instr;
     rv_decoder u_dec (.instr(instr[i]), .dec(raw[i]));
 
     always_comb begin
       d[i] = raw[i];
-      if (in[i].rvc && c_bad[i]) begin
+      if (in[i].bad) begin
         d[i]         = '0;
         d[i].illegal = 1'b1;
       end
@@ -46,14 +50,23 @@ module p_decode
       call[i]   = d[i].jal && jump_kind(instr[i]) == BR_CALL;
 
       // The next pc that fetch should have used, as far as decode can tell.
-      fix_pc[i] = in[i].pred_taken ? in[i].pred_target : seq[i];
-      if (d[i].jal || (d[i].branch && in[i].pred_taken)) fix_pc[i] = {direct[i][63:1], 1'b0};
-      else if (ret[i]) fix_pc[i] = {ret_addr, 1'b0};
-      else if (!d[i].jalr) fix_pc[i] = seq[i];
-      fix[i] = fix_pc[i] != (in[i].pred_taken ? in[i].pred_target : seq[i]);
+      // An unpredicted jump always restarts fetch, even if it goes to the next
+      // instruction.
       if (in[i].refetch) begin
         fix_pc[i] = in[i].pc;
         fix[i]    = 1'b1;
+      end else if (d[i].jal || (d[i].branch && in[i].pred_taken)) begin
+        fix_pc[i] = {direct[i][63:1], 1'b0};
+        fix[i]    = !in[i].pred_taken || !adds_to(in[i].pc, d[i].imm, in[i].pred_target);
+      end else if (ret[i]) begin
+        fix_pc[i] = {ret_addr, 1'b0};
+        fix[i]    = 1'b1;
+      end else if (d[i].jalr) begin
+        fix_pc[i] = in[i].pred_taken ? in[i].pred_target : seq[i];
+        fix[i]    = 1'b0;
+      end else begin
+        fix_pc[i] = seq[i];
+        fix[i]    = in[i].pred_taken;
       end
     end
     assign ret[i] = raw[i].jalr && jump_kind(instr[i]) == BR_RET && !in[i].pred_taken
@@ -62,7 +75,7 @@ module p_decode
       out[i].u.pc         = in[i].pc;
       out[i].u.instr      = instr[i];
       out[i].u.rvc        = in[i].rvc;
-      out[i].u.raw        = in[i].instr[15:0];
+      out[i].u.raw        = in[i].raw;
       out[i].u.fetch_err  = in[i].err;
       out[i].u.err_second = in[i].err_second;
       out[i].u.page_fault = in[i].page_fault;

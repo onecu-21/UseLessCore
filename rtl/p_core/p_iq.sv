@@ -20,7 +20,7 @@ module p_iq
 
     input  logic               port1_booked,  // only `late` instructions may use port 1
     input  logic               div_busy,
-    input  logic               hold,          // nothing may issue
+    input  logic               hold,          // nothing may issue; comes late
 
     output logic               room,       // space for two
     input  logic [1:0]         enq_valid,
@@ -58,7 +58,7 @@ module p_iq
 
   always_comb begin
     for (int i = 0; i < DEPTH; i++) req[i] = valid[i] && tag[i].rdy1 && tag[i].rdy2 && tag[i].rdy3;
-    if (flush.valid || hold) req = '0;
+    if (flush.valid) req = '0;
     req1 = req;
     for (int i = 0; i < DEPTH; i++) begin
       if (tag[i].port0_only || !DUAL) req1[i] = 1'b0;
@@ -87,8 +87,8 @@ module p_iq
   end
   always_comb begin
     for (int p = 0; p < 2; p++)
-      stay[p] = cancel && (iss_tag[p].ps1 == cancel_preg || iss_tag[p].ps2 == cancel_preg
-                           || iss_tag[p].ps3 == cancel_preg);
+      stay[p] = hold || (cancel && (iss_tag[p].ps1 == cancel_preg || iss_tag[p].ps2 == cancel_preg
+                           || iss_tag[p].ps3 == cancel_preg));
     iss_valid = {pick1 != '0, pick0 != '0} & ~stay;
   end
 
