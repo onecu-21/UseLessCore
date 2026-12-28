@@ -3,7 +3,11 @@
 // +stats prints cycle and instruction counts.
 module tb_top #(
     parameter int unsigned MEM_LATENCY = 1,
-    parameter int unsigned MEM_STALL   = 0
+    parameter int unsigned MEM_STALL   = 0,
+    parameter int unsigned L2_SETS     = 0,
+    parameter int unsigned L2_WAYS     = 8,
+    parameter int unsigned L3_SETS     = 0,
+    parameter int unsigned L3_WAYS     = 16
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -19,7 +23,8 @@ module tb_top #(
   logic [3:0] intr_cause;
 
   rv_platform #(
-      .MEM_LATENCY(MEM_LATENCY), .MEM_STALL(MEM_STALL)
+      .MEM_LATENCY(MEM_LATENCY), .MEM_STALL(MEM_STALL),
+      .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS)
   ) u_platform (
       .clk, .rst_n,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,

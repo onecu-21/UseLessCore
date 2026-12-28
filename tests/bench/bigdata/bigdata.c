@@ -1,11 +1,14 @@
-// Work on more data than the caches hold. Three passes over 256 KiB: a sum that
+// Work on more data than the caches hold. Three passes over KIB kibibytes: a sum that
 // reads one word per cache line, an update of every fourth word, and a walk
 // along a chain of pointers, where no access can start before the last ends.
 #include <stdint.h>
 
 void setStats(int enable);
 
-#define WORDS (256 * 1024 / 8)
+#ifndef KIB
+#define KIB 256
+#endif
+#define WORDS (KIB * 1024 / 8)
 #define LINE 8
 #define LINES (WORDS / LINE)
 

@@ -1,16 +1,16 @@
-# Benchmarks from riscv-tests, CoreMark, and our own bigdata, which misses the
-# caches all the time. Included by the Makefile.
+# Benchmarks from riscv-tests, CoreMark, and our own bigdata and hugedata, which
+# miss the L1 and the L2 all the time. Included by the Makefile.
 #
 # Each program is built in two kinds: `cosim` runs without output and is
 # compared with Spike instruction by instruction, `run` measures. Measurements
-# use two memories, a fast one and one that is as far away as real ones. The
+# use a fast memory, one that is further away, and a far one behind L2 and L3. The
 # matrix program (mm) reads the counters itself and can only be measured; it
 # checks its result.
 BENCH_SRC  := $(TESTS_SRC)/benchmarks
 COREMARK   := $(ROOT)/third_party/coremark
 BENCH_OUT  := $(BUILD)/bench
 BENCH_TESTS := dhrystone median memcpy mm multiply qsort rsort spmv towers vvadd
-BENCHES    := $(BENCH_TESTS) coremark bigdata
+BENCHES    := $(BENCH_TESTS) coremark bigdata hugedata
 BENCH_ELF  := $(foreach k,run cosim,$(addprefix $(BENCH_OUT)/$(k)/,$(BENCHES)))
 
 BENCH_KIND_run    := -DITERATIONS=10
@@ -32,6 +32,10 @@ $(BENCH_OUT)/%/coremark: $(BENCH_LIB) $(wildcard $(ROOT)/tests/bench/coremark/*)
 $(BENCH_OUT)/%/bigdata: $(BENCH_LIB) $(ROOT)/tests/bench/bigdata/bigdata.c
 	@mkdir -p $(@D)
 	$(BENCH_GCC) $(BENCH_KIND_$*) $(ROOT)/tests/bench/bigdata/bigdata.c $(BENCH_LIB) -lgcc -o $@
+
+$(BENCH_OUT)/%/hugedata: $(BENCH_LIB) $(ROOT)/tests/bench/bigdata/bigdata.c
+	@mkdir -p $(@D)
+	$(BENCH_GCC) $(BENCH_KIND_$*) -DKIB=1024 $(ROOT)/tests/bench/bigdata/bigdata.c $(BENCH_LIB) -lgcc -o $@
 
 define BENCH_RULE
 $(BENCH_OUT)/%/$(1): $(BENCH_LIB) $(wildcard $(BENCH_SRC)/$(1)/*)
@@ -55,7 +59,7 @@ bench_cosim: $(BUILD)/e_core_fast/Vtb_top $(BUILD)/p_core_fast/Vtb_top
 	$(call BENCH_COSIM,e_core)
 	$(call BENCH_COSIM,p_core)
 
-BENCH_SIMS := $(foreach c,$(CORES),$(foreach m,fast far,$(c)_$(m)))
+BENCH_SIMS := $(foreach c,$(CORES),$(foreach m,fast far soc,$(c)_$(m)))
 bench_run: $(foreach s,$(BENCH_SIMS),$(BUILD)/$(s)/Vtb_top)
 	$(MAKE) -s -j$(JOBS) bench_programs
 	python3 $(ROOT)/tools/bench.py $(BUILD)/results/bench.json $(JOBS) \

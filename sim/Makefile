@@ -3,6 +3,7 @@
 #   make -C sim spike       run them on Spike (checks tools, tests and runner)
 #   make -C sim selftest    check the Verilator harness against a dummy DUT
 #   make -C sim cexp        check the expansion of every compressed instruction
+#   make -C sim ucache      random accesses to the outer cache alone
 #   make -C sim testfloat   check the floating-point units with Berkeley TestFloat
 #   make -C sim e_core      run the E-core's required tests, with Spike comparison
 #   make -C sim p_core      the same for the P-core
@@ -12,8 +13,9 @@
 #                           then measured (cycles and IPC)
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
 #   make -C sim synth_p_core  the same for the P-core (about five minutes)
+#   make -C sim synth_memsys  the same for L2 and L3
 #   make -C sim check       all of the above
-#   make -C sim timing_e_core timing_p_core  estimate the longest path with a
+#   make -C sim timing_e_core timing_p_core timing_memsys  estimate the longest path with a
 #                           standard cell library (needs LIBERTY)
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 BUILD     := $(ROOT)/build
@@ -33,9 +35,12 @@ TEST_GCC_OPTS := -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartf
 VFLAGS := --cc --exe --build -j $(JOBS) --assert -Wall -Wno-SYNCASYNCNET --timing -O3 -CFLAGS "-O2 -std=c++17"
 
 # Every core runs with two memories, because timing changes expose hazards.
+# The slow one has a tiny L2 and L3, so that lines are replaced all the time.
 MEM_fast := -GMEM_LATENCY=1
-MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1
+MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1 -GL2_SETS=8 -GL2_WAYS=2 -GL3_SETS=16 -GL3_WAYS=4
 MEM_far  := -GMEM_LATENCY=20
+# 512 KiB L2 and 2 MiB L3, memory at a realistic distance
+MEM_soc  := -GMEM_LATENCY=80 -GL2_SETS=1024 -GL3_SETS=2048
 
 # Both cores have the same ISA, pass the same tests, and are compared with the
 # same model.
@@ -53,7 +58,8 @@ P_RTL      := $(SHARED_RTL) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_dcache.sv p_agu.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
 # The system around the core
-TB_SRC     := $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_clint.sv) \
+MEM_RTL    := $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_ucache.sv rv_memsys.sv)
+TB_SRC     := $(MEM_RTL) $(ROOT)/rtl/shared/rv_clint.sv \
               $(addprefix $(ROOT)/tb/,rv_mem.sv rv_platform.sv sim_main.cpp)
 
 # Our own tests, named dir-p-*, next to the official ones.
@@ -65,8 +71,8 @@ RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest cexp testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core timing_e_core timing_p_core clean
-check: spike selftest cexp testfloat e_core p_core rand bench synth_e_core synth_p_core
+.PHONY: check tests spike selftest cexp ucache testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core synth_memsys timing_e_core timing_p_core timing_memsys clean
+check: spike selftest cexp ucache testfloat e_core p_core rand bench synth_e_core synth_p_core synth_memsys
 
 include $(ROOT)/sim/bench.mk
 
@@ -108,6 +114,20 @@ $(BUILD)/cexp/Vtb_cexp: $(ROOT)/rtl/shared/rv_cexp.sv $(ROOT)/tests/cexp/tb_cexp
 cexp: $(BUILD)/cexp/Vtb_cexp
 	python3 $(ROOT)/tests/cexp/check.py $<
 
+# The outer cache alone, one level or two, with near, slow and far memory
+UC_1 := -GLEVELS=1 -GMEM_LAT=1
+UC_2 := -GLEVELS=1 -GMEM_LAT=20 -GMEM_STALL=1
+UC_3 := -GLEVELS=2 -GMEM_LAT=5 -GMEM_STALL=1
+UC_4 := -GLEVELS=2 -GMEM_LAT=40
+UC_SEEDS ?= 1 2 3 4 5
+$(BUILD)/ucache_%/Vtb_ucache: $(ROOT)/rtl/shared/rv_ram.sv $(ROOT)/rtl/shared/rv_ucache.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/ucache/tb_ucache.sv
+	verilator --binary -j $(JOBS) --timing --assert -Wall -Wno-SYNCASYNCNET -Wno-BLKSEQ -Wno-UNUSEDSIGNAL -O3 -CFLAGS -O2 \
+	  --top-module tb_ucache $(UC_$*) --Mdir $(@D) $^
+
+ucache: $(foreach c,1 2 3 4,$(BUILD)/ucache_$(c)/Vtb_ucache)
+	@for t in $^; do for s in $(UC_SEEDS); do echo "$$t +seed=$$s"; done; done | xargs -P $(JOBS) -L1 timeout 300 > $(BUILD)/ucache.log 2>&1; \
+	  grep -v "^- " $(BUILD)/ucache.log; test $$(grep -c "^PASS" $(BUILD)/ucache.log) = $$((4 * $(words $(UC_SEEDS))))
+
 $(BUILD)/selftest/Vtb_top: $(ROOT)/tb/selftest/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
 	verilator $(VFLAGS) --top-module tb_top --Mdir $(BUILD)/selftest $^
 
@@ -142,12 +162,15 @@ $(CORES:%=rand_irq_%): rand_irq_%: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_t
 
 $(BUILD)/synth/e_core.v: $(E_RTL)
 $(BUILD)/synth/p_core.v: $(P_RTL)
-$(CORES:%=$(BUILD)/synth/%.v):
+$(BUILD)/synth/rv_memsys.v: $(ROOT)/rtl/shared/rv_ram.sv $(MEM_RTL)
+$(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys):
 	@mkdir -p $(@D)
 	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
 
 # The RAMs stay black boxes; in a chip they are macros, not gates.
-synth_e_core synth_p_core: synth_%: $(BUILD)/synth/%.v
+synth_memsys: synth_rv_memsys
+timing_memsys: timing_rv_memsys
+synth_e_core synth_p_core synth_rv_memsys: synth_%: $(BUILD)/synth/%.v
 	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
 	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 
@@ -156,7 +179,7 @@ synth_e_core synth_p_core: synth_%: $(BUILD)/synth/%.v
 TIMING_YS = read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; \
             synth -flatten -run begin:abc; dfflibmap -liberty $(LIBERTY); \
             abc -liberty $(LIBERTY) -script $(ROOT)/sim/timing.abc; opt_clean; stat -liberty $(LIBERTY)
-timing_e_core timing_p_core: timing_%: $(BUILD)/synth/%.v
+timing_e_core timing_p_core timing_rv_memsys: timing_%: $(BUILD)/synth/%.v
 	yosys -q -l $(BUILD)/synth/$*_timing.log -p '$(TIMING_YS)'
 	@grep -o 'Delay = *[0-9.]* ps' $(BUILD)/synth/$*_timing.log | tail -1
 	@grep -h 'Chip area\|Start-point' $(BUILD)/synth/$*_timing.log | tail -2
