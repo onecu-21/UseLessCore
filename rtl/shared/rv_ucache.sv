@@ -250,13 +250,29 @@ module rv_ucache #(
   logic [QUEUE-1:0] q_ready;
   logic [63:0] q_data[QUEUE];
   logic [QW-1:0] q_front;
-  logic pop;
-  assign q_front = q_head[QW-1:0];
-  assign front   = q_slot[q_front];
-  assign pop     = q_head != q_tail && (q_ready[q_front] || (front.buffer && ms_got[front.m][front.word]));
+  logic pop, take_ram, take_mem;
+  logic rsp_we;  // the response from below
+  logic [MsW-1:0] rsp_m;
+  logic [2:0] rsp_word;
+  logic [63:0] mem_word;
+  assign q_front  = q_head[QW-1:0];
+  assign front    = q_slot[q_front];
+  // Data that are read for the first response do not go through the queue.
+  assign take_ram = rd_out.valid && !rd_out.evict && rd_out.slot == q_front;
+  // Nor does the word that arrives for it from below.
+  assign take_mem = front.buffer && m_rsp_valid && !rsp_we && rsp_m == front.m && rsp_word == front.word;
+  assign pop      = q_head != q_tail
+                 && (q_ready[q_front] || take_ram || take_mem || (front.buffer && ms_got[front.m][front.word]));
+
+  // A byte that was written before stays as it is.
+  always_comb begin
+    mem_word = m_rsp_rdata;
+    for (int b = 0; b < 8; b++)
+      if (ms_mask[rsp_m][rsp_word][b]) mem_word[8*b+:8] = ms_data[rsp_m][rsp_word][8*b+:8];
+  end
 
   always_ff @(posedge clk) begin
-    rsp_rdata <= front.buffer ? ms_data[front.m][front.word] : q_data[q_front];
+    rsp_rdata <= take_ram ? rd_word : take_mem ? mem_word : front.buffer ? ms_data[front.m][front.word] : q_data[q_front];
     if (rd_out.valid && !rd_out.evict) q_data[rd_out.slot] <= rd_word;
     if (accept) q_slot[q_tail[QW-1:0]] <= '0;
     if (s1_go && !s1_we && !rd_hit) q_slot[s1_slot] <= '{buffer: 1'b1, m: matched ? match_i : free_i, word: s1_word};
@@ -270,9 +286,6 @@ module rv_ucache #(
   logic ev_send, m_fire, out_full;
   logic [MsW:0] out[1<<OutW];  // {write, buffer}
   logic [OutW:0] out_head, out_tail;
-  logic rsp_we;
-  logic [MsW-1:0] rsp_m;
-  logic [2:0] rsp_word;
   always_comb begin
     send_i = '0;
     inst_i = '0;
