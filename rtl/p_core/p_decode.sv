@@ -21,10 +21,12 @@ module p_decode
     output logic          redirect,
     output logic [63:0]   redirect_pc,
     output ghr_t          redirect_ghr,
+    output logic          redirect_nopred,
     output train_t        train       // direct jumps that fetch did not know
 );
   dec_t [1:0] raw, d;
-  logic [1:0] call, ret, fix, take;
+  logic [1:0] call, ret, fix, take, c_bad;
+  logic [1:0][31:0] c_instr, instr;
   logic [1:0][63:0] seq, direct, fix_pc;
   logic [63:0] ras[RAS_DEPTH];
   ras_ptr_t ras_ptr, ras_next;
@@ -35,29 +37,41 @@ module p_decode
   endfunction
 
   for (genvar i = 0; i < 2; i++) begin : g_dec
+    rv_cexp u_cexp (.c(in[i].instr[15:0]), .instr(c_instr[i]), .illegal(c_bad[i]));
+    assign instr[i] = in[i].rvc ? c_instr[i] : in[i].instr;
     rv_decoder #(
         .EXT_A(1'b1), .EXT_S(1'b1)
-    ) u_dec (.instr(in[i].instr), .dec(raw[i]));
+    ) u_dec (.instr(instr[i]), .dec(raw[i]));
 
     always_comb begin
-      d[i]      = in[i].err ? '0 : raw[i];
-      seq[i]    = in[i].pc + 64'd4;
+      d[i] = raw[i];
+      if (in[i].rvc && c_bad[i]) begin
+        d[i]         = '0;
+        d[i].illegal = 1'b1;
+      end
+      if (in[i].err || in[i].refetch) d[i] = '0;
+      seq[i]    = in[i].pc + (in[i].rvc ? 64'd2 : 64'd4);
       direct[i] = in[i].pc + d[i].imm;
-      call[i]   = (d[i].jal || d[i].jalr) && is_link(in[i].instr[11:7]);
-      ret[i]    = d[i].jalr && !call[i] && is_link(in[i].instr[19:15]);
+      call[i]   = (d[i].jal || d[i].jalr) && is_link(instr[i][11:7]);
+      ret[i]    = d[i].jalr && !call[i] && is_link(instr[i][19:15]);
 
       // The next pc that fetch should have used, as far as decode can tell.
       fix_pc[i] = in[i].pred_taken ? in[i].pred_target : seq[i];
-      if (d[i].jal || (d[i].branch && in[i].pred_taken)) fix_pc[i] = {direct[i][63:2], 2'b00};
+      if (d[i].jal || (d[i].branch && in[i].pred_taken)) fix_pc[i] = {direct[i][63:1], 1'b0};
       else if (ret[i]) fix_pc[i] = ras[ras_ptr];
       else if (!d[i].jalr) fix_pc[i] = seq[i];
       fix[i] = fix_pc[i] != (in[i].pred_taken ? in[i].pred_target : seq[i]);
-
+      if (in[i].refetch) begin
+        fix_pc[i] = in[i].pc;
+        fix[i]    = 1'b1;
+      end
     end
     always_comb begin
       out[i].pc        = in[i].pc;
-      out[i].instr     = in[i].instr;
+      out[i].instr     = instr[i];
+      out[i].rvc       = in[i].rvc;
       out[i].fetch_err = in[i].err;
+      out[i].err_second = in[i].err_second;
       out[i].page_fault = in[i].page_fault;
       out[i].dec       = d[i];
       out[i].pred_next = fix_pc[i];
@@ -72,8 +86,8 @@ module p_decode
   assign take1   = take0 && in_valid[1] && !fix[0]
                 && !((call[0] || ret[0]) && (call[1] || ret[1]));
   assign take    = {take1, take0};
-  assign push_n  = 2'(take[0]) + 2'(take[1]);
-  assign pop_n   = push_n;
+  assign pop_n   = 2'(take[0]) + 2'(take[1]);
+  assign push_n  = 2'(take[0] && !in[0].refetch) + 2'(take[1] && !in[1].refetch);
   assign sel     = take[1] && !(call[0] || ret[0]) && (call[1] || ret[1]);
 
   // ras_ptr points at the top entry.
@@ -103,10 +117,11 @@ module p_decode
   always_ff @(posedge clk) begin
     redirect_pc  <= fix_pc[fix_sel];
     redirect_ghr <= d[fix_sel].branch ? {in[fix_sel].ghr[GHR_W-2:0], 1'b1} : in[fix_sel].ghr;
+    redirect_nopred <= in[fix_sel].refetch;
     train        <= '0;
     train.valid  <= (take[0] && fix[0] && d[0].jal) || (take[1] && fix[1] && !fix[0] && d[1].jal);
     train.taken  <= 1'b1;
-    train.pc     <= in[fix_sel].pc;
-    train.target <= fix_pc[fix_sel];
+    train.pc     <= in[fix_sel].pc[63:1] + 63'(!in[fix_sel].rvc);
+    train.target <= fix_pc[fix_sel][63:1];
   end
 endmodule

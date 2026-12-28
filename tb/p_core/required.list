@@ -203,3 +203,6 @@ dir-p-muldiv
 dir-p-atomics
 dir-p-pmp
 dir-p-sv39
+dir-p-rvc
+rv64uc-p-rvc
+rv64uc-v-rvc

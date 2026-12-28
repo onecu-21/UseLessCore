@@ -1,5 +1,6 @@
-// P-core fetch: one aligned 8-byte block (two instructions) per cycle, with
-// the next block chosen by a branch target buffer and a gshare predictor.
+// P-core fetch: one aligned 8-byte block per cycle, with the next block chosen
+// by a branch target buffer and a gshare predictor. A jump belongs to the block
+// that holds its last parcel (2 bytes), so that all of it is fetched.
 //
 // Predictions never affect correctness: decode checks direct jumps and the
 // integer pipe checks branches and indirect jumps.
@@ -13,6 +14,7 @@ module p_fetch
     input  logic          redirect,
     input  logic [63:0]   redirect_pc,
     input  ghr_t          redirect_ghr,
+    input  logic          redirect_nopred,  // no prediction for the first block
     input  train_t        train,
 
     output logic          req_valid,
@@ -23,33 +25,34 @@ module p_fetch
     input  logic [63:0]   rsp_rdata,
     input  logic          rsp_err,
 
-    output logic [1:0]    push_n,
-    output finstr_t [1:0] push_data,
-    input  logic [$clog2(IBUF_DEPTH):0] ibuf_count
+    output logic          out_valid,
+    output block_t        out,
+    input  logic [$clog2(BLKQ_DEPTH):0] out_count  // blocks waiting outside
 );
   localparam int unsigned BtbW = $clog2(BTB_DEPTH);
   localparam int unsigned TagW = 16;
 
   typedef struct packed {
     logic [TagW-1:0] tag;
-    logic            slot;
+    logic [1:0]      slot;  // last parcel of the jump
     logic            cond;
-    logic [63:2]     target;
+    logic [63:1]     target;
   } btb_t;
 
   typedef struct packed {
     logic [63:3] block;
-    logic [1:0]  mask;
+    logic [1:0]  first;
+    logic [1:0]  last;
     logic        taken;
-    logic        slot;
-    logic [63:2] target;
+    logic [63:1] target;
     ghr_t        ghr;
     logic [1:0]  ctr;
     logic        page_fault;
   } pend_t;
 
-  logic [63:2] pc, pc_n;
+  logic [63:1] pc, pc_n;
   ghr_t ghr, ghr_n;
+  logic nopred;
 
   // --------------------------------------------------------------- prediction
   // The RAMs are read with the next pc, so their outputs belong to `pc`.
@@ -58,17 +61,18 @@ module p_fetch
   logic [1:0] ctr_q, ctr_new;
   logic btb_hit, taken, fire;
 
-  assign btb_hit = btb_valid[pc[3+:BtbW]] && btb_q.tag == pc[3+BtbW+:TagW] && btb_q.slot >= pc[2];
+  assign btb_hit = btb_valid[pc[3+:BtbW]] && btb_q.tag == pc[3+BtbW+:TagW]
+                && btb_q.slot >= pc[2:1] && !nopred;
   assign taken   = btb_hit && (!btb_q.cond || ctr_q[1]);
 
   always_comb begin
     pc_n  = pc;
     ghr_n = ghr;
     if (redirect) begin
-      pc_n  = redirect_pc[63:2];
+      pc_n  = redirect_pc[63:1];
       ghr_n = redirect_ghr;
     end else if (fire) begin
-      pc_n = taken ? btb_q.target : {pc[63:3] + 1'b1, 1'b0};
+      pc_n = taken ? btb_q.target : {pc[63:3] + 1'b1, 2'b00};
       if (btb_hit && btb_q.cond) ghr_n = {ghr[GHR_W-2:0], taken};
     end
   end
@@ -84,7 +88,7 @@ module p_fetch
   ) u_btb (
       .clk, .re(1'b1), .raddr(pc_n[3+:BtbW]), .rdata(btb_q),
       .we(train.valid && train.taken), .waddr(train.pc[3+:BtbW]),
-      .wdata({train.pc[3+BtbW+:TagW], train.pc[2], train.cond, train.target[63:2]})
+      .wdata({train.pc[3+BtbW+:TagW], train.pc[2:1], train.cond, train.target})
   );
   rv_ram #(
       .DEPTH(2 ** GHR_W), .WIDTH(2)
@@ -100,20 +104,20 @@ module p_fetch
   logic [3:0] inflight, drop, live;
 
   assign live      = inflight - drop;
-  assign req_valid = !redirect && !inflight[3]
-                  && 6'(ibuf_count) + {1'b0, live, 1'b0} + 6'd2 <= 6'(IBUF_DEPTH);
+  assign req_valid = !redirect && !inflight[3] && 5'(out_count) + 5'(live) < 5'(BLKQ_DEPTH);
   assign req_addr  = {pc[63:3], 3'b000};
   assign fire      = req_valid && req_ready;
 
   always_ff @(posedge clk) begin
     if (fire)
-      pend[pend_tail] <= {pc[63:3], !(taken && !btb_q.slot), !pc[2], taken, btb_q.slot,
-                          btb_q.target, ghr, ctr_q, req_page_fault};
+      pend[pend_tail] <= {pc[63:3], pc[2:1], taken ? btb_q.slot : 2'd3, taken, btb_q.target,
+                          ghr, ctr_q, req_page_fault};
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      pc        <= RESET_PC[63:2];
+      pc        <= RESET_PC[63:1];
+      nopred    <= 1'b0;
       ghr       <= '0;
       btb_valid <= '0;
       pend_head <= '0;
@@ -123,6 +127,8 @@ module p_fetch
     end else begin
       pc  <= pc_n;
       ghr <= ghr_n;
+      if (redirect) nopred <= redirect_nopred;
+      else if (fire) nopred <= 1'b0;
       if (train.valid && train.taken) btb_valid[train.pc[3+:BtbW]] <= 1'b1;
       if (fire) pend_tail <= pend_tail + 1'b1;
       if (rsp_valid) pend_head <= pend_head + 1'b1;
@@ -133,25 +139,11 @@ module p_fetch
   end
 
   // ---------------------------------------------------------------- responses
-  finstr_t [1:0] f;
-  assign p = pend[pend_head];
-  always_comb begin
-    for (int i = 0; i < 2; i++) begin
-      f[i].pc          = {p.block, 1'(i), 2'b00};
-      f[i].instr       = rsp_rdata[32*i+:32];
-      f[i].err         = rsp_err;
-      f[i].page_fault  = p.page_fault;
-      f[i].pred_taken  = p.taken && p.slot == 1'(i);
-      f[i].pred_target = {p.target, 2'b00};
-      f[i].ghr         = p.ghr;
-      f[i].ctr         = p.ctr;
-    end
-    push_data = f;
-    if (!p.mask[0]) push_data[0] = f[1];
-    push_n = '0;
-    if (rsp_valid && drop == '0) push_n = 2'(p.mask[0]) + 2'(p.mask[1]);
-  end
+  assign p         = pend[pend_head];
+  assign out_valid = rsp_valid && drop == '0;
+  assign out       = {p.block, rsp_rdata, rsp_err, p.page_fault, p.first, p.last, p.taken,
+                      p.target, p.ghr, p.ctr};
 
   logic unused;
-  assign unused = &{1'b0, redirect_pc[1:0], train};
+  assign unused = &{1'b0, redirect_pc[0], train};
 endmodule

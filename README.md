@@ -24,7 +24,7 @@ git clone https://github.com/riscv-software-src/riscv-isa-sim ~/rv64-tools/riscv
 cd ~/rv64-tools/riscv-isa-sim
 git checkout 7d673bdd2582a39e39d128167c80d0e068124f5d
 git submodule update --init --recursive
-git apply <이 저장소>/tools/spike-reservation.patch   # LR/SC 비교에 필요. 이유는 설계 계획 7장
+git apply <이 저장소>/tools/spike-*.patch   # 비교에 필요. 이유는 설계 계획 7장
 mkdir ../build-spike && cd ../build-spike
 ../riscv-isa-sim/configure --prefix=$HOME/rv64-tools/spike && make -j8 && make install
 ```

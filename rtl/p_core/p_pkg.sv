@@ -13,7 +13,8 @@ package p_pkg;
   localparam int unsigned CKPTS      = 16;  // unresolved or uncommitted branches
   localparam int unsigned IQ_INT     = 24;
   localparam int unsigned IQ_MEM     = 16;
-  localparam int unsigned IBUF_DEPTH = 16;
+  localparam int unsigned BLKQ_DEPTH = 8;   // fetched blocks that are not cut yet
+  localparam int unsigned IBUF_DEPTH = 8;
   localparam int unsigned UOPQ_DEPTH = 8;
   localparam int unsigned RAS_DEPTH  = 16;
   localparam int unsigned BTB_DEPTH  = 512;
@@ -29,22 +30,42 @@ package p_pkg;
   typedef logic [$clog2(RAS_DEPTH)-1:0]  ras_ptr_t;
   typedef logic [GHR_W-1:0]              ghr_t;
 
-  // Fetched instruction with the prediction that was made for it.
+  // Fetched block of 8 bytes. Its parcels (2 bytes each) `first` to `last` are
+  // on the predicted path.
+  typedef struct packed {
+    logic [63:3] block;
+    logic [63:0] data;
+    logic        err;
+    logic        page_fault;  // kind of the error
+    logic [1:0]  first;
+    logic [1:0]  last;
+    logic        taken;       // a jump that ends with parcel `last` is predicted
+    logic [63:1] target;
+    ghr_t        ghr;         // history before this block
+    logic [1:0]  ctr;         // direction counter read for this block
+  } block_t;
+
+  // Instruction with the prediction that was made for it.
   typedef struct packed {
     logic [63:0] pc;
-    logic [31:0] instr;
+    logic [31:0] instr;       // as fetched; the upper half is 0 if compressed
+    logic        rvc;
+    logic        refetch;     // not an instruction: fetch again from here
     logic        err;
+    logic        err_second;  // the error is in the second half
     logic        page_fault;  // kind of the error
     logic        pred_taken;
     logic [63:0] pred_target;
-    ghr_t        ghr;  // history before this fetch block
-    logic [1:0]  ctr;  // direction counter read for this block
+    ghr_t        ghr;         // of the block with the last parcel
+    logic [1:0]  ctr;
   } finstr_t;
 
   typedef struct packed {
     logic [63:0] pc;
-    logic [31:0] instr;
+    logic [31:0] instr;  // expanded, except if it is illegal
+    logic        rvc;    // was compressed
     logic        fetch_err;
+    logic        err_second;
     logic        page_fault;
     dec_t        dec;
     logic [63:0] pred_next;
@@ -86,6 +107,7 @@ package p_pkg;
   typedef struct packed {
     logic [63:0] pc;
     logic [31:0] instr;
+    logic        rvc;
     logic        rd_we;
     preg_t       pdst;
     preg_t       pold;
@@ -119,8 +141,8 @@ package p_pkg;
     logic        valid;
     logic        cond;
     logic        taken;
-    logic [63:0] pc;
-    logic [63:0] target;
+    logic [63:1] pc;  // of the last parcel of the instruction
+    logic [63:1] target;
     ghr_t        ghr;
     logic [1:0]  ctr;
   } train_t;

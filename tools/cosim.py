@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compare a core with Spike, instruction by instruction.
 
-Every completed instruction must match in PC, encoding and register write. The
+Every completed instruction must match in PC, encoding and register write. Of a
+compressed instruction the core shows the expansion, marked with a "c"; there
+only the length is compared (tests/cexp checks the expansion itself). The
 core stops at the tohost write while Spike keeps polling, so the core's trace
 has to be a prefix of Spike's. Interrupts that the testbench raises are unknown
 to Spike, so their handlers, from the interrupt to the trap return, are left out
@@ -19,11 +21,17 @@ from pathlib import Path
 
 ENTRY = 0x80000000
 MRET, SRET = 0x30200073, 0x10200073
+RVC = 0
 # cycle, time, mcycle and the implementation ids legitimately differ from Spike.
 OWN_VALUE = {0xC00, 0xC01, 0xB00, 0xF11, 0xF12, 0xF13}
 # Spike counts the 5 instructions of its boot code, until minstret is written.
 INSTRET, BOOT_CODE = {0xC02, 0xB02}, 5
 LINE = re.compile(r"core\s+\d+: \d 0x([0-9a-f]+) \(0x([0-9a-f]+)\)(?: x(\d+)\s+0x([0-9a-f]+))?")
+
+
+def encoding(text):
+    """Compressed instructions are all alike: 4 digits, or "c" and 8 digits."""
+    return RVC if len(text) in (4, 9) else int(text, 16)
 
 
 def spike_trace(lines):
@@ -36,7 +44,7 @@ def spike_trace(lines):
         started = started or pc == ENTRY  # skip Spike's boot ROM
         if started:
             rd = None if m[3] is None or m[3] == "0" else (int(m[3]), int(m[4], 16))
-            yield pc, int(m[2], 16), rd
+            yield pc, encoding(m[2]), rd
 
 
 def core_trace(path):
@@ -47,9 +55,9 @@ def core_trace(path):
             handlers += 1
             continue
         if handlers:
-            handlers -= int(f[1], 16) in (MRET, SRET)
+            handlers -= encoding(f[1]) in (MRET, SRET)
             continue
-        yield int(f[0], 16), int(f[1], 16), (int(f[2]), int(f[3], 16)) if len(f) == 4 else None
+        yield int(f[0], 16), encoding(f[1]), (int(f[2]), int(f[3], 16)) if len(f) == 4 else None
 
 
 def same(got, exp):
@@ -65,7 +73,7 @@ def same(got, exp):
 
 def show(entry):
     pc, instr, rd = entry
-    return f"pc {pc:x} instr {instr:08x}" + (f" x{rd[0]}={rd[1]:x}" if rd else "")
+    return f"pc {pc:x} instr " + (f"{instr:08x}" if instr != RVC else "compressed") + (f" x{rd[0]}={rd[1]:x}" if rd else "")
 
 
 def compare(core, want):

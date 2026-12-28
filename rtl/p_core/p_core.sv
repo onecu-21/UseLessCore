@@ -78,6 +78,9 @@ module p_core
   logic [63:0] ic_req_addr, ic_rsp_rdata;
   logic [1:0] f_push, ib_valid, ib_pop, uq_push, uq_valid, uq_pop;
   finstr_t [1:0] f_data, ib_data;
+  block_t f_block;
+  logic f_valid, ib_room, d_redirect_nopred, rvc_en;
+  logic [$clog2(BLKQ_DEPTH):0] blkq_count;
   uop_t [1:0] d_data, uq_data, u;
   logic [$clog2(IBUF_DEPTH):0] ib_count;
   logic [$clog2(UOPQ_DEPTH):0] uq_count;
@@ -176,10 +179,16 @@ module p_core
       .redirect(fe_redirect),
       .redirect_pc(flush.valid ? flush_pc : d_redirect_pc),
       .redirect_ghr(!flush.valid ? d_redirect_ghr : flush.all ? '0 : br.ghr),
+      .redirect_nopred(!flush.valid && d_redirect_nopred),
       .train(x_train.valid ? x_train : d_train),
       .req_valid(f_req_valid), .req_ready(f_req_ready), .req_addr(f_va), .req_page_fault(f_pf),
       .rsp_valid(ic_rsp_valid), .rsp_rdata(ic_rsp_rdata), .rsp_err(ic_rsp_err),
-      .push_n(f_push), .push_data(f_data), .ibuf_count(ib_count)
+      .out_valid(f_valid), .out(f_block), .out_count(blkq_count)
+  );
+
+  p_align u_align (
+      .clk, .rst_n, .flush(fe_redirect), .rvc_en, .in_valid(f_valid), .in(f_block),
+      .count(blkq_count), .out_room(ib_room), .push_n(f_push), .out(f_data)
   );
 
   logic ic_wr_idle, ic_m_we;
@@ -196,6 +205,7 @@ module p_core
       .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
   );
 
+  assign ib_room = ib_count <= ($clog2(IBUF_DEPTH) + 1)'(IBUF_DEPTH - 2);
   p_fifo2 #(
       .W($bits(finstr_t)), .DEPTH(IBUF_DEPTH)
   ) u_ibuf (
@@ -209,7 +219,7 @@ module p_core
       .in_valid(ib_valid), .in(ib_data), .pop_n(ib_pop),
       .out_room(uq_room), .push_n(uq_push), .out(d_data),
       .redirect(d_redirect), .redirect_pc(d_redirect_pc), .redirect_ghr(d_redirect_ghr),
-      .train(d_train)
+      .redirect_nopred(d_redirect_nopred), .train(d_train)
   );
 
   assign uq_room = uq_count <= ($clog2(UOPQ_DEPTH) + 1)'(UOPQ_DEPTH - 2);
@@ -254,7 +264,7 @@ module p_core
                 || (u[0].dec.sfence && (prv == PRV_U || (prv == PRV_S && tvm)));
   // Everything fetched so far may be stale after these.
   assign resync  = u[0].dec.fence_i || u[0].dec.sfence
-                || (u[0].dec.csr && (u[0].instr[31:20] == CSR_SATP || u[0].instr[31:27] == 5'h07));
+                || (u[0].dec.csr && (u[0].instr[31:20] == CSR_SATP || u[0].instr[31:20] == CSR_MISA || u[0].instr[31:27] == 5'h07));
 
   always_comb begin
     for (int i = 0; i < 2; i++) begin
@@ -463,9 +473,9 @@ module p_core
   end
   assign b_sum        = (b.dec.jalr ? x_a[0] : b.pc) + b.dec.imm;
   assign b_target     = {b_sum[63:1], b_sum[0] && !b.dec.jalr};
-  assign link         = b.pc + 64'd4;
+  assign link         = b.pc + (b.rvc ? 64'd2 : 64'd4);
   assign b_next       = taken ? b_target : link;
-  assign b_exc        = taken && b_target[1];
+  assign b_exc        = taken && b_target[1] && !rvc_en;
   assign b_mispredict = (b.dec.branch || b.dec.jalr) && !b_exc && b_next != b.pred_next;
 
   assign csr_go       = x_live[0] && b.dec.csr && !csr_illegal;
@@ -511,8 +521,8 @@ module p_core
       x_train.valid  <= x_live[0] && (b.dec.branch || b.dec.jalr) && !b_exc;
       x_train.cond   <= b.dec.branch;
       x_train.taken  <= taken;
-      x_train.pc     <= b.pc;
-      x_train.target <= b_target;
+      x_train.pc     <= b.pc[63:1] + 63'(!b.rvc);
+      x_train.target <= b_target[63:1];
       x_train.ghr    <= b.ghr;
       x_train.ctr    <= b.ctr;
     end
@@ -664,7 +674,7 @@ module p_core
         if (i == 0 && irq_go) exc_n.cause = irq_cause;
         else if (u[i].fetch_err) begin
           exc_n.cause = u[i].page_fault ? CAUSE_FETCH_PAGE : CAUSE_FETCH_ACCESS;
-          exc_n.tval  = u[i].pc;
+          exc_n.tval  = u[i].pc + (u[i].err_second ? 64'd2 : 64'd0);
         end else if (u[i].dec.illegal || (i == 0 && sys_bad)) begin
           exc_n.cause = CAUSE_ILLEGAL;
           exc_n.tval  = {32'b0, u[i].instr};
@@ -688,6 +698,7 @@ module p_core
     for (int i = 0; i < 2; i++) begin
       rob_new[i].pc      = u[i].pc;
       rob_new[i].instr   = u[i].instr;
+      rob_new[i].rvc     = u[i].rvc;
       rob_new[i].rd_we   = rd_we[i];
       rob_new[i].pdst    = pdst[i];
       rob_new[i].pold    = pold[i];
@@ -783,13 +794,14 @@ module p_core
   ) u_priv (
       .clk, .rst_n,
       .csr_valid(csr_go), .csr_addr(b.instr[31:20]), .csr_op(b.instr[13:12]),
-      .csr_no_write, .csr_wdata, .csr_rdata, .csr_illegal,
+      .csr_no_write, .csr_pc1(b.pc[1]), .csr_wdata, .csr_rdata, .csr_illegal,
       .trap_valid(trap), .trap_intr(exc.intr), .trap_cause(exc.cause), .trap_pc(c_ent[0].pc), .trap_tval(exc.tval),
       .mret(c_valid[0] && c_ent[0].mret), .sret(c_valid[0] && c_ent[0].sret),
       .retire(instret_written ? 2'd0 : 2'(c_valid[0]) + 2'(c_valid[1])),
       .trap_vector, .mepc, .sepc,
       .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
-      .irq_valid, .irq_cause, .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr, .pmp
+      .irq_valid, .irq_cause, .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr,
+      .rvc_en, .pmp
   );
 
   logic unused;

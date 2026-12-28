@@ -12,7 +12,7 @@ module rv_priv
   import rv_pkg::*;
 #(
     parameter logic [63:0] HART_ID  = 64'd0,
-    parameter logic [25:0] MISA_EXT = 26'h014_1101  // I, M, A, S, U
+    parameter logic [25:0] MISA_EXT = 26'h014_1105  // I, M, A, C, S, U
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -21,6 +21,7 @@ module rv_priv
     input  logic [11:0] csr_addr,
     input  logic [ 1:0] csr_op,        // funct3[1:0]: 1 write, 2 set, 3 clear
     input  logic        csr_no_write,  // set/clear with rs1/zimm field equal to 0
+    input  logic        csr_pc1,       // bit 1 of the address of the instruction
     input  logic [63:0] csr_wdata,
     output logic [63:0] csr_rdata,
     output logic        csr_illegal,
@@ -56,11 +57,13 @@ module rv_priv
     output logic        tvm,
     output logic        tw,
     output logic        tsr,
+    output logic        rvc_en,    // misa.C
     output pmp_t [PMP_ENTRIES-1:0] pmp
 );
   localparam logic [11:0] MIDELEG_MASK = 12'h222;
   localparam logic [11:0] MIE_MASK     = 12'haaa;
-  // Everything except ECALL from M and the reserved causes
+  // Everything except ECALL from M and the reserved causes. With compressed
+  // instructions no jump is misaligned, and bit 0 cannot be set.
   localparam logic [15:0] MEDELEG_MASK = 16'hb3ff;
 
   // ------------------------------------------------------------------- state
@@ -73,11 +76,14 @@ module rv_priv
   logic [63:0] mcycle, minstret;
   logic [2:0] mcounteren, scounteren;
   logic mfiom, sfiom, inhibit_cy, inhibit_ir;
-  logic [63:2] mepc_q, sepc_q;
+  logic [63:1] mepc_q, sepc_q;
+  logic misa_c;
   logic [15:0] asid;  // stored only: the TLBs are emptied instead
 
-  assign mepc = {mepc_q, 2'b00};
-  assign sepc = {sepc_q, 2'b00};
+  // Without compressed instructions the return addresses are 4-byte aligned.
+  assign rvc_en = MISA_EXT[2] && misa_c;
+  assign mepc = {mepc_q[63:2], mepc_q[1] && rvc_en, 1'b0};
+  assign sepc = {sepc_q[63:2], sepc_q[1] && rvc_en, 1'b0};
   assign tvm  = tvm_q;
   assign tw   = tw_q;
   assign tsr  = tsr_q;
@@ -145,7 +151,7 @@ module rv_priv
     case (csr_addr)
       CSR_MSTATUS:       rdata = mstatus;
       CSR_SSTATUS:       rdata = sstatus;
-      CSR_MISA:          rdata = {2'd2, 36'b0, MISA_EXT};
+      CSR_MISA:          rdata = {2'd2, 36'b0, MISA_EXT[25:3], rvc_en, MISA_EXT[1:0]};
       CSR_MEDELEG:       rdata = {48'b0, medeleg};
       CSR_MIDELEG:       rdata = {52'b0, mideleg};
       CSR_MIE:           rdata = {52'b0, mie};
@@ -235,6 +241,7 @@ module rv_priv
       stvec      <= '0;
       mscratch   <= '0;
       sscratch   <= '0;
+      misa_c     <= 1'b1;
       mepc_q     <= '0;
       sepc_q     <= '0;
       mcause     <= '0;
@@ -260,7 +267,7 @@ module rv_priv
         spp    <= prv;
         spie   <= sie_g;
         sie_g  <= 1'b0;
-        sepc_q <= trap_pc[63:2];
+        sepc_q <= trap_pc[63:1];
         scause <= {trap_intr, 59'b0, trap_cause};
         stval  <= trap_tval;
       end else if (trap_valid) begin
@@ -268,7 +275,7 @@ module rv_priv
         mpp    <= prv;
         mpie   <= mie_g;
         mie_g  <= 1'b0;
-        mepc_q <= trap_pc[63:2];
+        mepc_q <= trap_pc[63:1];
         mcause <= {trap_intr, 59'b0, trap_cause};
         mtval  <= trap_tval;
       end else if (mret) begin
@@ -302,9 +309,11 @@ module rv_priv
               tsr_q <= wdata[22];
             end
           end
+          // C cannot go away where the next instruction would be misaligned.
+          CSR_MISA:          misa_c <= wdata[2] || (misa_c && csr_pc1);
           // A mode other than Bare and Sv39 leaves satp unchanged.
           CSR_SATP: if (wdata[62:60] == 3'b0) {sv39, asid, satp_ppn} <= {wdata[63], wdata[59:0]};
-          CSR_MEDELEG:       medeleg <= wdata[15:0] & MEDELEG_MASK;
+          CSR_MEDELEG:       medeleg <= wdata[15:0] & {MEDELEG_MASK[15:1], !rvc_en};
           CSR_MIDELEG:       mideleg <= wdata[11:0] & MIDELEG_MASK;
           CSR_MIE:           mie <= wdata[11:0] & MIE_MASK;
           CSR_MIP:           mip_sw <= wdata[11:0] & MIDELEG_MASK;
@@ -320,8 +329,8 @@ module rv_priv
           CSR_SENVCFG:       sfiom <= wdata[0];
           CSR_MSCRATCH:      mscratch <= wdata;
           CSR_SSCRATCH:      sscratch <= wdata;
-          CSR_MEPC:          mepc_q <= wdata[63:2];
-          CSR_SEPC:          sepc_q <= wdata[63:2];
+          CSR_MEPC:          mepc_q <= wdata[63:1];
+          CSR_SEPC:          sepc_q <= wdata[63:1];
           CSR_MCAUSE:        mcause <= wdata;
           CSR_SCAUSE:        scause <= wdata;
           CSR_MTVAL:         mtval <= wdata;
@@ -351,5 +360,5 @@ module rv_priv
   end
 
   logic unused;
-  assign unused = &{1'b0, trap_pc[1:0]};  // always zero without the C extension
+  assign unused = &{1'b0, trap_pc[0]};
 endmodule

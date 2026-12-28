@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Print a random test program for a machine-mode core with RV64IM, and
-with A if MARCH has it. The same arguments give the same program.
+with A and C if MARCH has them. The same arguments give the same program.
 
 PRIV is "m" for machine mode only, "su" for a core that also has S and U mode,
 Sv39 and PMP, or "irq" for programs that allow external interrupts at any time: their
@@ -16,7 +16,8 @@ import random
 import sys
 
 # Reserved: x1 link, x2 data, x3 test number, x4 trap scratch, x5/x6 address
-# scratch, x7 inner and x8 outer loop counter, x9 second link.
+# scratch, x7 inner and x8 outer loop counter, x9 second link. With C, x31 is a
+# second scratch register for traps.
 FREE = list(range(10, 32))
 RR = "add sub sll slt sltu xor srl sra or and addw subw sllw srlw sraw".split()
 RI = "addi slti sltiu xori ori andi addiw".split()
@@ -27,6 +28,8 @@ AMOS = "amoswap amoadd amoxor amoand amoor amomin amomax amominu amomaxu".split(
 BR = "beq bne blt bge bltu bgeu".split()
 LOADS = "lb lbu lh lhu lw lwu ld".split()
 STORES = "sb sh sw sd".split()
+# Trap unless there are compressed instructions
+MISALIGNED = ("jalr DST, 2(x5)", "beq x0, x0, .+6", "bne x0, x0, .+6")
 # Same cache set in twelve different pages: more than the eight ways.
 # Page table entries: V R W X U A D without the global bit
 S_ALL, U_ALL = 0xCF, 0xDF
@@ -46,16 +49,19 @@ class Gen:
         self.su, self.irq, self.mode = priv != "m", priv == "irq", "m"
         self.vm = False  # translation is on in the lower modes
         self.ext_a = "a" in march.split("_")[0][4:]
+        self.ext_c = "c" in march.split("_")[0][4:]
         self.r = random.Random(seed)
         self.out, self.labels = [], 0
         # Each program has its own mix, so some seeds stress one area.
-        self.weights = [self.r.choice((1, 3, 8)) for _ in range(16)]
+        self.weights = [self.r.choice((1, 3, 8)) for _ in range(17)]
         self.weights[7] = self.r.choice((0, 0, 1))  # traps
         self.weights[8] = self.r.choice((0, 0, 1))  # CSR, fence
         self.weights[10] *= self.ext_a
-        self.weights[11:] = [w * self.su for w in self.weights[11:]]
+        self.weights[11:16] = [w * self.su for w in self.weights[11:16]]
+        self.weights[16] *= self.ext_c
         # A small register pool gives long dependency chains.
-        self.regs = self.r.sample(FREE, self.r.choice((4, 8, 22)))
+        free = FREE[:-1] if self.ext_c else FREE
+        self.regs = self.r.sample(free, self.r.choice((4, 8, len(free))))
         self.windows = self.r.sample(WINDOWS, self.r.choice((1, 2, 12, 15)))
 
     def emit(self, text):
@@ -175,10 +181,12 @@ class Gen:
         self.emit("la x5, 1f")
         self.emit("add x5, x5, x6")
         self.emit("jr x5")
+        self.option("norvc")  # all entries have 8 bytes
         self.out.append("1:")
         for _ in range(n):
             self.emit(f"addi {self.reg()}, {self.reg()}, {self.r.randint(-9, 9)}")
             self.emit(f"j {end}")
+        self.option("rvc")
         self.out.append(f"{end}:")
 
     def jump(self):
@@ -201,12 +209,88 @@ class Gen:
             self.emit(r.choice((".word 0x00b5352f", ".word 0x1005252f")))  # amoadd.d, lr.w
             return
         self.emit("li x5, 0x40000000")
+        if self.ext_c and r.random() < 0.6:
+            if r.random() < 0.5:  # reserved
+                self.emit(f".half {r.choice((0, 0x6101, 0x6581, 0x2005, 0x4002, 0x6002, 0x8002, 0x8000, 0x9c41, 0x9c7d)):#x}")
+            elif self.mode == "m" and r.random() < 0.5:
+                self.without_c()
+            else:
+                self.emit("li x5, 0x20000000")  # never mapped, no memory
+                self.emit("la x1, 1f")  # where the handler goes after a fetch fault
+                self.emit(r.choice(("jr 2(x5)", "c.jr x5", "jr 6(x5)")))
+                self.out.append("1:")
+            return
         # No ecall: the test environment uses it to end the program.
         self.emit(r.choice(("ebreak", ".word 0", ".word 0xffffffff", ".word 0x036b1cbb", f"ld {d}, 0(x5)",
                             f"sb {self.reg()}, 5(x5)", f"csrrw {d}, mhartid, x5",
-                            f"csrr {d}, 0x5c0", f"jalr {d}, 2(x5)",
-                            "beq x0, x0, .+6", "bne x0, x0, .+6",
-                            ".word 0x28b5352f")))  # amocas.d
+                            f"csrr {d}, 0x5c0",
+                            ".word 0x28b5352f",  # amocas.d
+                            *(() if self.ext_c else MISALIGNED))).replace("DST", d))
+
+    def without_c(self):
+        """Switch C off, which has no effect if the pc is odd, and on again."""
+        r = self.r
+        self.option("norvc")
+        aligned = r.random() < 0.7
+        if aligned:
+            self.emit(".align 2")
+        self.emit("csrci misa, 4")
+        self.emit(f"csrr {self.dst()}, misa")
+        for _ in range(r.randint(1, 4)):
+            if aligned and r.random() < 0.5:
+                self.emit(r.choice((*MISALIGNED, ".word 0x00010505", ".word 0x85068082")).replace("DST", self.dst()))
+            else:
+                self.alu()
+            if r.random() < 0.3 and not self.irq:
+                self.emit(f"li x5, {r.getrandbits(32):#x}")
+                self.emit("csrw mepc, x5")
+                self.emit(f"csrr {self.dst()}, mepc")
+        self.emit("csrsi misa, 4")
+        if not self.irq:
+            self.emit(f"csrr {self.dst()}, mepc")
+        self.option("rvc")
+
+    def option(self, name):
+        if self.ext_c:
+            self.emit(f".option {name}")
+
+    def compressed(self):
+        """Instructions that the assembler rarely picks by itself."""
+        r = self.r
+        low = [x for x in self.regs if x < 16] or [10, 11]
+        for _ in range(r.randint(1, 8)):
+            d, s = f"x{r.choice(low)}", f"x{r.choice(low)}"  # only x8 to x15 fit
+            a, b = self.reg(), self.reg()
+            imm, shift = r.choice([i for i in range(-32, 32) if i]), r.randrange(1, 64)
+            k = r.randrange(8)
+            if k == 0:
+                self.emit(r.choice((f"c.addi {a}, {imm}", f"c.addiw {a}, {imm}", f"c.li {a}, {imm}",
+                                    f"c.lui {a}, {imm % 32 or 1}", f"c.lui {a}, {0xfffe0 + imm % 32}",
+                                    f"c.andi {d}, {imm}", "c.nop")))
+            elif k == 1:
+                self.emit(r.choice((f"c.srli {d}, {shift}", f"c.srai {d}, {shift}", f"c.slli {a}, {shift}")))
+            elif k == 2:
+                self.emit(f"c.{r.choice(('sub', 'xor', 'or', 'and', 'subw', 'addw'))} {d}, {s}")
+            elif k == 3:
+                self.emit(f"c.{r.choice(('mv', 'add'))} {a}, {b}")
+            elif k == 4:  # x2 points to the data
+                self.emit(r.choice((f"c.lwsp {a}, {4 * r.randrange(64)}(x2)", f"c.ldsp {a}, {8 * r.randrange(64)}(x2)",
+                                    f"c.swsp {a}, {4 * r.randrange(64)}(x2)", f"c.sdsp {a}, {8 * r.randrange(64)}(x2)")))
+            elif k == 5:
+                self.emit(f"c.addi4spn {d}, x2, {4 * r.randrange(1, 256)}")
+                self.emit(r.choice((f"c.lw {s}, {4 * r.randrange(32)}({d})", f"c.ld {s}, {8 * r.randrange(32)}({d})",
+                                    f"c.sw {s}, {4 * r.randrange(32)}({d})", f"c.sd {s}, {8 * r.randrange(32)}({d})")))
+            elif k == 6:
+                n = 16 * r.choice([i for i in range(-31, 32) if i])
+                self.emit(f"c.addi16sp x2, {n}")
+                self.emit(f"c.sdsp {a}, {8 * r.randrange(64)}(x2)" if n > 0 else "c.nop")
+                self.emit(f"c.addi16sp x2, {-n}")
+            else:
+                end = self.label()
+                self.emit(f"{r.choice(('c.beqz', 'c.bnez'))} {d}, {end}" if r.random() < 0.8 else f"c.j {end}")
+                for _ in range(r.randint(1, 3)):
+                    self.alu()
+                self.out.append(f"{end}:")
 
     def system(self):
         r = self.r
@@ -233,8 +317,10 @@ class Gen:
             self.emit("fence.i")
             for _ in range(r.randrange(3)):
                 self.alu()
+            self.option("norvc")
             self.out.append("1:")
             self.emit("addi x10, x10, 1")
+            self.option("rvc")
 
     # ------------------------------------------------- S and U mode, PMP, CSRs
     def lower_mode(self):
@@ -489,9 +575,25 @@ class Gen:
         self.emit("add x5, x5, x2")
         self.emit("jalr x1, 0(x5)")
 
+    def skip_instr(self, m):
+        """Move the return address behind the instruction that trapped."""
+        lines = [f"csrr x4, {m}epc", "addi x4, x4, 4", f"csrw {m}epc, x4"]
+        if self.ext_c:
+            # Its length is read at the physical address, not at that of U mode.
+            lines = [f"csrr x31, {m}epc", "slli x31, x31, 34", "srli x31, x31, 34",
+                     "li x4, 0x80000000", "or x31, x31, x4", "lbu x31, 0(x31)", "andi x31, x31, 3",
+                     "addi x31, x31, -3"]
+            if m == "m":  # without C it is always 4
+                lines += ["csrr x4, misa", "andi x4, x4, 4", "bnez x4, 1f", "li x31, 0", "1:"]
+            lines += [f"csrr x4, {m}epc", "addi x4, x4, 2", "bnez x31, 1f", "addi x4, x4, 2", "1:",
+                      f"csrw {m}epc, x4"]
+        for line in lines:
+            self.emit(line)
+
     def handlers(self):
-        """Trap handlers for M and S mode. They may only change x4."""
+        """Trap handlers for M and S mode. They may only change x4 and x31."""
         out = self.out
+        self.option("norvc")  # C may be off
         for m in "ms":
             ret = f"{m}ret"
             out += ["  .align 8", f"{m}_table:"]
@@ -521,9 +623,7 @@ class Gen:
             self.emit(f"csrr x4, {m}tval")
             if not self.irq:
                 self.emit(f"csrr x4, {m}status")
-            self.emit(f"csrr x4, {m}epc")
-            self.emit("addi x4, x4, 4")
-            self.emit(f"csrw {m}epc, x4")
+            self.skip_instr(m)
             self.emit(ret)
             out.append(f"{m}_fetch:")
             self.emit(f"csrr x4, {m}tval")
@@ -535,6 +635,7 @@ class Gen:
                      "slli x4, x4, 34", "srli x4, x4, 34", "csrw mepc, x4", "li x4, 0x80000000",
                      "csrs mepc, x4", "mret"):
             self.emit(line)
+        self.option("rvc")
 
     def setup_modes(self):
         r = self.r
@@ -574,13 +675,13 @@ class Gen:
     def block(self, n):
         kinds = (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump, self.alu,
                  self.trap, self.system, self.muldiv, self.atomic, self.lower_mode, self.csr,
-                 self.pmp, self.far_call, self.pte)
+                 self.pmp, self.far_call, self.pte, self.compressed)
         for _ in range(n):
             # Mode changes in M mode need MIE off, or an interrupt changes MPP.
             on = self.irq and self.mode == "m" and self.r.random() < 0.7
             kind = self.r.choices(kinds, self.weights)[0]
             if on and kind in (self.alu, self.mem, self.skip, self.call, self.table_jump, self.jump,
-                               self.trap, self.muldiv, self.atomic, self.far_call):
+                               self.trap, self.muldiv, self.atomic, self.far_call, self.compressed):
                 self.emit("csrsi mstatus, 8")
                 kind()
                 self.emit("csrci mstatus, 8")
@@ -623,6 +724,9 @@ class Gen:
             self.emit("add x5, x5, x2")
             for i in range(0, 176, 8):
                 self.emit(f"ld x10, {i}(x5)")
+        if self.ext_c:  # and what is written relative to x2
+            for i in range(0, 1536, 8):
+                self.emit(f"ld x10, {i}(x2)")
         self.emit("RVTEST_PASS")
         for i in range(4):
             for name, link in ((f"f{i}", "x1"), (f"f{i}b", "x9")):

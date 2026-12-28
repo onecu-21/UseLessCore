@@ -32,7 +32,9 @@ RVTEST_CODE_BEGIN
   la s4, 9f
   TRAP(4, CAUSE_BREAKPOINT, ebreak)
 
-  # Jump targets that are not 4-byte aligned trap on the jump itself.
+  # Without compressed instructions, jump targets that are not 4-byte aligned
+  # trap on the jump itself.
+  csrci misa, 1 << ('c' - 'a')
   la s7, fail
   addi s4, s7, 2
   TRAP(5, CAUSE_MISALIGNED_FETCH, jalr s9, 2(s7))
@@ -40,6 +42,7 @@ RVTEST_CODE_BEGIN
   TRAP(6, CAUSE_MISALIGNED_FETCH, .word 0x00600cef)   # jal s9, .+6
   la s4, 9f + 6
   TRAP(7, CAUSE_MISALIGNED_FETCH, .word 0x00000363)   # beq x0, x0, .+6
+  csrsi misa, 1 << ('c' - 'a')
 
   # No memory at this address.
   li s4, 0x40000000
