@@ -57,7 +57,7 @@ module p_lsu
     output logic         sd_done,    // completes a store that has its address
     output rob_id_t      sd_done_rob,
 
-    // Computed address. `agu_try` says early that a load may be there, and only
+    // Computed address of a load or atomic. `agu_try` says early that a load may be there, and only
     // the lowest 12 bits of the address are early too.
     input  logic         agu_try,
     input  logic         agu_valid,
@@ -69,7 +69,13 @@ module p_lsu
     input  rob_id_t      agu_rob,
     input  preg_t        agu_pdst,
     input  logic         agu_rd_we,
-    output logic         agu_has_data,  // the store has its data already
+    // Address of a plain store
+    input  logic         sta_try,
+    input  logic         sta_valid,
+    input  mem_op_t      sta_op,
+    input  logic [63:0]  sta_addr,
+    input  logic [63:3]  sta_word2,
+    output logic         sta_has_data,  // the store has its data already
 
     input  logic [$clog2(DW+1)-1:0] cmt_loads,   // number committing this cycle
     input  logic [$clog2(DW+1)-1:0] cmt_stores,
@@ -161,21 +167,23 @@ module p_lsu
   assign cmt_n    = sq_cmt + sq_id_t'(cmt_stores);
 
   // ----------------------------------------------------------- address arrival
-  logic [15:0] agu_strb;
-  logic [7:0] agu_size;
+  logic [15:0] agu_strb, sta_strb;
   lq_ent_t agu_ent;
-  always_comb begin
-    case (agu_op.funct3[1:0])
-      2'd0: agu_size = 8'h01;
-      2'd1: agu_size = 8'h03;
-      2'd2: agu_size = 8'h0f;
-      default: agu_size = 8'hff;
+  function automatic logic [15:0] strobes(input logic [1:0] size, input logic [2:0] offset);
+    case (size)
+      2'd0: strobes = 16'h01;
+      2'd1: strobes = 16'h03;
+      2'd2: strobes = 16'h0f;
+      default: strobes = 16'hff;
     endcase
-    agu_strb = {8'b0, agu_size} << agu_addr[2:0];
-  end
+    strobes = strobes << offset;
+  endfunction
+  assign agu_strb = strobes(agu_op.funct3[1:0], agu_addr[2:0]);
+  assign sta_strb = strobes(sta_op.funct3[1:0], sta_addr[2:0]);
 
   always_ff @(posedge clk) begin
     if (agu_valid && agu_op.store) sq[agu_op.sq[SqW-1:0]] <= {agu_addr[63:3], agu_word2, agu_addr[2:0], agu_strb};
+    if (sta_valid) sq[sta_op.sq[SqW-1:0]] <= {sta_addr[63:3], sta_word2, sta_addr[2:0], sta_strb};
     if (sd_valid) sq_data[sd_id] <= sd_data;
     // The atomic's own store is at the head of the queue by now.
     if (amo_calc) sq_data[sq_head[SqW-1:0]] <= amo_result;
@@ -223,7 +231,7 @@ module p_lsu
   end
   assign sd_done      = sd_valid && sq_known[sd_id] && !killed(flush, sd_rob, rob_head);
   assign sd_done_rob  = sd_rob;
-  assign agu_has_data = sq_filled[agu_op.sq[SqW-1:0]] || (sd_valid && sd_id == agu_op.sq[SqW-1:0]);
+  assign sta_has_data = sq_filled[sta_op.sq[SqW-1:0]] || (sd_valid && sd_id == sta_op.sq[SqW-1:0]);
 
   always_ff @(posedge clk) begin
     sd_id   <= sd_sel;
@@ -277,22 +285,23 @@ module p_lsu
   // value is right again before a new store can be in the queue. The address
   // that arrives now comes late, so both cases are worked out.
   sq_id_t known_end;
-  sq_id_t [1:0] known_end_n;
+  sq_id_t [1:0] known_cnt;
   logic [1:0][SQ_DEPTH-1:0] known_now;
   logic [SqW-1:0] si;
   always_comb begin
     known_now = {sq_known, sq_known};
-    known_now[1][agu_op.sq[SqW-1:0]] = 1'b1;
+    known_now[1][sta_op.sq[SqW-1:0]] = 1'b1;
     for (int k = 0; k < 2; k++) begin
-      known_end_n[k] = sq_tail;
+      known_cnt[k] = sq_count;
       for (int o = SQ_DEPTH - 1; o >= 0; o--) begin
         si = sq_head[SqW-1:0] + SqW'(o);
-        if (sq_id_t'(o) < sq_count && !known_now[k][si]) known_end_n[k] = sq_head + sq_id_t'(o);
+        if (sq_id_t'(o) < sq_count && !known_now[k][si]) known_cnt[k] = sq_id_t'(o);
       end
     end
   end
   assign known_n      = known_end - sq_head;
-  assign known_n_next = known_end_n[0] - sq_head;
+  // For the choice below, the arriving address counts before it is checked.
+  assign known_n_next = known_cnt[sta_try];
 
   // What blocks a load may end right now.
   logic [LQ_DEPTH-1:0] unblock;
@@ -325,8 +334,14 @@ module p_lsu
     pick    <= lq[sel];
   end
 
-  assign direct   = agu_try && !pick_valid && !agu_op.atomic && !agu_ent.split
-                 && sq_id_t'(agu_op.sq - sq_head) <= known_n;
+  // The address of the last older store may arrive in the same cycle. The load
+  // is sent before it is certain that it does, and has no result if not.
+  logic known_all, known_with, stores_ok;
+  assign known_all  = sq_id_t'(agu_op.sq - sq_head) <= known_n;
+  assign known_with = sta_try && sta_op.sq == known_end && agu_op.sq == known_end + 1'b1;
+  assign stores_ok  = known_all || sta_valid;
+  assign direct     = agu_try && !pick_valid && !agu_op.atomic && !agu_ent.split
+                   && (known_all || known_with);
   assign ld_valid = pick_valid || direct;
   assign ld_id    = pick_valid ? pick_id : agu_op.lq[LqW-1:0];
   assign ld       = pick_valid ? pick : agu_ent;
@@ -467,7 +482,7 @@ module p_lsu
     wb_rob  <= re.rob;
     wb_data <= res;
     if (re_valid && have && re.part) first <= rsp_rdata;
-    re <= {pick_valid || (agu_valid && !agu_fault && !agu_io), ld.split && !ld_half,
+    re <= {pick_valid || (agu_valid && !agu_fault && !agu_io && stores_ok), ld.split && !ld_half,
            ld.split && ld_half, is_sc, ld.atomic && ld.funct5 != 5'b00010 && !is_sc, ld.fp, ld.funct3,
            ld.addr, ld.mask, ld_older, ld_upper, ld_id, ld.rob, ld.pdst, ld.rd_we};
     re_sent <= req_ready;
@@ -498,12 +513,12 @@ module p_lsu
       pick_valid <= 1'b0;
     end else begin
       spec_q     <= wake;
-      pick_valid <= sel_valid && !flush.valid;
-      known_end  <= known_end_n[agu_valid && agu_op.store && !agu_op.load];
+      pick_valid <= sel_valid && !flush.valid && (!sta_try || sta_valid);
+      known_end  <= sq_head + known_cnt[sta_valid];
       wb_valid <= rsp_live;
       amo_calc <= rsp_live && re.amo;
 
-      if (agu_valid && agu_op.store && !agu_op.load) sq_known[agu_op.sq[SqW-1:0]] <= 1'b1;
+      if (sta_valid) sq_known[sta_op.sq[SqW-1:0]] <= 1'b1;
       if (sc_now || amo_calc) sq_known[sq_head[SqW-1:0]] <= 1'b1;
       for (int i = 0; i < LQ_DEPTH; i++) if (unblock[i]) lq_blocked[i] <= 1'b0;
       // Send it again if there was no result, or go on with the second half. If
@@ -524,7 +539,7 @@ module p_lsu
       if (pick_valid && ld_fire) lq_done[pick_id] <= 1'b1;
       if (agu_valid && agu_op.load) begin
         lq_known[agu_op.lq[LqW-1:0]]   <= 1'b1;
-        lq_done[agu_op.lq[LqW-1:0]]    <= agu_fault || (direct && ld_fire && !agu_io);
+        lq_done[agu_op.lq[LqW-1:0]]    <= agu_fault || (direct && ld_fire && !agu_io && stores_ok);
         lq_blocked[agu_op.lq[LqW-1:0]] <= 1'b0;
       end
       if (st_fire) st_half <= st_split && !st_half;
@@ -554,7 +569,7 @@ module p_lsu
   end
 
   logic unused;
-  assign unused = &{1'b0, agu_op, ld};
+  assign unused = &{1'b0, agu_op, sta_op, ld};
 
   assert property (@(posedge clk) disable iff (!rst_n) lq_count <= lq_id_t'(LQ_DEPTH));
   assert property (@(posedge clk) disable iff (!rst_n) sq_count <= sq_id_t'(SQ_DEPTH));

@@ -168,7 +168,7 @@ package p_pkg;
     preg_t   pdst;
     logic    rd_we;
     logic    port0_only;
-    logic    late;  // multiply or divide: port 1 only, result not after one cycle
+    logic    late;  // multiply or divide: port 1 only, result not after one cycle; or a plain store
     logic    div;   // needs the divider of its unit
   } iq_tag_t;
 

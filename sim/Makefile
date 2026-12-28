@@ -51,7 +51,7 @@ SHARED_RTL := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv
 E_RTL      := $(SHARED_RTL) $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_fpu.sv e_core.sv)
 P_RTL      := $(SHARED_RTL) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
-                p_rename.sv p_iq.sv p_dcache.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
+                p_rename.sv p_iq.sv p_dcache.sv p_agu.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
 # The system around the core
 TB_SRC     := $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_clint.sv) \
               $(addprefix $(ROOT)/tb/,rv_mem.sv rv_platform.sv sim_main.cpp)

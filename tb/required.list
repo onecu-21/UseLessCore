@@ -204,6 +204,7 @@ dir-p-atomics
 dir-p-dcache
 dir-p-pmp
 dir-p-sv39
+dir-p-store_tlb
 dir-p-rvc
 dir-p-fp
 dir-p-fpdec

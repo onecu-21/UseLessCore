@@ -1,6 +1,7 @@
 // Issue queue. Picks the oldest ready instructions, up to one per port.
 //
-// With one port everything goes there. With three ports, port 0 also takes
+// With one port everything goes there. With two ports, port 1 takes the `late`
+// instructions and port 0 all others. With three ports, port 0 also takes
 // port0_only instructions and port 1 `late` ones, which come first on their
 // port; all others go to any port that is left.
 //
@@ -12,7 +13,7 @@ module p_iq
 #(
     parameter int unsigned DEPTH = 24,
     parameter int unsigned PW    = 32,  // payload width
-    parameter int unsigned PORTS = 3    // 1 or 3
+    parameter int unsigned PORTS = 3    // 1 to 3
 ) (
     input  logic                     clk,
     input  logic                     rst_n,
@@ -21,7 +22,7 @@ module p_iq
 
     input  logic                     port1_booked,  // only `late` instructions may use port 1
     input  logic                     div_busy,
-    input  logic                     hold,          // nothing may issue; comes late
+    input  logic [PORTS-1:0]         hold,          // the port takes nothing; comes late
 
     output logic                     room,       // space for DW
     input  logic [DW-1:0]            enq_valid,
@@ -88,6 +89,15 @@ module p_iq
     assign pick[0] = ranked(req, older, 2'd0);
     logic unused;
     assign unused = &{1'b0, port1_booked};
+  end else if (PORTS == 2) begin : g_two
+    logic [DEPTH-1:0] late;
+    always_comb begin
+      for (int i = 0; i < DEPTH; i++) late[i] = tag[i].late;
+      pick[0] = ranked(req & ~late, older, 2'd0);
+      pick[1] = ranked(req & late, older, 2'd0);
+    end
+    logic unused;
+    assign unused = &{1'b0, port1_booked};
   end else begin : g_three
     logic [DEPTH-1:0] first, late, any;
     logic [2:0][DEPTH-1:0] by_rank;
@@ -117,7 +127,7 @@ module p_iq
           iss_payload[p] |= payload[i];
         end
       end
-      stay[p] = hold || (cancel && (iss_tag[p].ps1 == cancel_preg || iss_tag[p].ps2 == cancel_preg
+      stay[p] = hold[p] || (cancel && (iss_tag[p].ps1 == cancel_preg || iss_tag[p].ps2 == cancel_preg
                            || iss_tag[p].ps3 == cancel_preg));
       iss_valid[p] = pick[p] != '0 && !stay[p];
     end
