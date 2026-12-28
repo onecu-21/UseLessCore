@@ -192,7 +192,7 @@ module p_core
   logic ic_wr_idle, ic_m_we;
   logic [63:0] ic_m_wdata;
   logic [7:0] ic_m_wstrb;
-  p_cache u_icache (
+  rv_cache u_icache (
       .clk, .rst_n, .inval(ic_inval), .wr_idle(ic_wr_idle),
       .req_valid(ic_req_valid), .req_ready(ic_req_ready), .req_we(1'b0), .req_unc(1'b0),
       .req_err(ic_req_err),
@@ -737,7 +737,7 @@ module p_core
       .rsp_valid(dc_rsp_valid), .rsp_rdata(dc_rsp_rdata)
   );
 
-  p_cache u_dcache (
+  rv_cache u_dcache (
       .clk, .rst_n, .inval(1'b0), .wr_idle(dc_wr_idle),
       .req_valid(dc_req_valid), .req_ready(dc_req_ready), .req_we(dc_req_we), .req_unc(dc_req_unc),
       .req_err(1'b0),

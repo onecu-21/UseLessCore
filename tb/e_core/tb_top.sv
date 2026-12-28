@@ -44,20 +44,21 @@ module tb_top #(
 
   int trace_fd = 0;
   longint cycles = 0, instrs = 0;
-  string trace_path;
+  string trace_path, trace_line;
   initial begin
     if ($value$plusargs("trace=%s", trace_path)) trace_fd = $fopen(trace_path, "w");
   end
   always_ff @(posedge clk) begin
     cycles <= cycles + 1;
     instrs <= instrs + longint'(trace_valid);
-    // The data of the instruction before, if it wrote a register
-    if (trace_fd != 0 && trace_wr) $fwrite(trace_fd, " %h\n", trace_wr_data);
+    // The instruction before, if it wrote a register. Its line is complete only
+    // now; the program may end before that.
+    if (trace_fd != 0 && trace_wr) $fwrite(trace_fd, "%s %h\n", trace_line, trace_wr_data);
     if (trace_fd != 0 && irq_random && intr_taken) $fwrite(trace_fd, "I\n");
     if (trace_fd != 0 && trace_valid) begin
       if (trace_rd_we)
-        $fwrite(trace_fd, "%h %s%h %s%0d", trace_pc, trace_rvc ? "c" : "", trace_instr,
-                trace_rd_f ? "f" : "x", trace_instr[11:7]);
+        trace_line <= $sformatf("%h %s%h %s%0d", trace_pc, trace_rvc ? "c" : "", trace_instr,
+                                trace_rd_f ? "f" : "x", trace_instr[11:7]);
       else $fwrite(trace_fd, "%h %s%h\n", trace_pc, trace_rvc ? "c" : "", trace_instr);
     end
   end

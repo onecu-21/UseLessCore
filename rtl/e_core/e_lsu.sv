@@ -5,10 +5,10 @@
 // also crosses a page, both pages are checked before the first access, so a
 // store that traps has written nothing.
 //
-// A store is done when the memory has taken it. Nothing can go wrong after
-// that, so its response is only counted; `idle` tells that all have arrived.
-// In the same way a plain load is done early, with `late` set: its data comes
-// with `late_valid`, and the next access must not start before that.
+// A store is done when the cache has taken it. Nothing can go wrong after that,
+// and it gets no response. In the same way a plain load is done early, with
+// `late` set: its data comes with `late_valid`, and the next access must not
+// start before that.
 //
 // `valid` and the inputs must stay stable until `done`.
 module e_lsu
@@ -37,7 +37,6 @@ module e_lsu
     output logic        err,
     output logic        page_fault,
     output logic [63:0] err_addr,
-    output logic        idle,
     output logic        late,
     output logic        late_valid,
     output logic [63:0] late_data,
@@ -59,6 +58,7 @@ module e_lsu
     output logic        req_valid,
     input  logic        req_ready,
     output logic        req_we,
+    output logic        req_unc,  // read from a device
     output logic [63:0] req_addr,
     output logic [63:0] req_wdata,
     output logic [ 7:0] req_wstrb,
@@ -163,7 +163,6 @@ module e_lsu
   logic resv_valid, resv_hit, is_amo, is_sc, sc_fail, wr, second, load_rsp, load_last, fire, plain;
   logic pend, pend_fp;         // a late load is on its way
   logic [2:0] pend_offset, pend_f3;
-  logic [2:0] st_pend;
   logic [63:0] resv_addr, first, old, amo_result, amo_rs2, amo_new, sdata;
   logic [127:0] store_data;
 
@@ -174,9 +173,10 @@ module e_lsu
   assign wr       = store && (!is_amo || amo_write);
   assign second   = sent;
 
-  assign req_valid = checked && !sc_fail && !sent2 && (!sent || crosses) && !(&st_pend)
+  assign req_valid = checked && !sc_fail && !sent2 && (!sent || crosses)
                   && !(amo_write && !amo_ready);
   assign req_we    = wr;
+  assign req_unc   = io && !wr;
   assign fire      = req_valid && req_ready;
   assign req_addr  = {second ? (page2 ? pa[63:3] : pa[63:3] + 61'd1)
                              : (page2 ? first_word : pa[63:3]), 3'b000};
@@ -185,13 +185,11 @@ module e_lsu
   assign req_wdata = second ? store_data[127:64] : store_data[63:0];
   assign req_wstrb = second ? strb[15:8] : strb[7:0];
 
-  // Responses arrive in order, and every store before a load is older.
-  assign load_rsp   = rsp_valid && st_pend == '0 && !pend;
-  assign late_valid = rsp_valid && st_pend == '0 && pend;
+  assign load_rsp   = rsp_valid && !pend;
+  assign late_valid = rsp_valid && pend;
   assign plain      = !store && !atomic && !crosses;
   assign late       = plain && !err;
-  assign load_last = load_rsp && (got || !crosses);
-  assign idle      = st_pend == '0;
+  assign load_last  = load_rsp && (got || !crosses);
 
   always_comb begin
     if (err || (checked && sc_fail)) done = 1'b1;
@@ -206,13 +204,11 @@ module e_lsu
       got        <= 1'b0;
       amo_write  <= 1'b0;
       amo_ready  <= 1'b0;
-      st_pend    <= '0;
       resv_valid <= 1'b0;
       pend       <= 1'b0;
     end else begin
       if (fire && plain) pend <= 1'b1;
       else if (late_valid) pend <= 1'b0;
-      st_pend <= st_pend + 3'(fire && wr) - 3'(rsp_valid && st_pend != '0);
       if (done || (is_amo && load_last)) begin
         sent  <= 1'b0;
         sent2 <= 1'b0;
@@ -270,5 +266,5 @@ module e_lsu
   logic unused;
   assign unused = &{1'b0, load, last[5:0]};
 
-  assert property (@(posedge clk) disable iff (!rst_n) rsp_valid |-> st_pend != '0 || sent || pend);
+  assert property (@(posedge clk) disable iff (!rst_n) rsp_valid |-> sent || pend);
 endmodule

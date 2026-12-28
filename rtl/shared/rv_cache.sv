@@ -6,7 +6,7 @@
 // order. An uncached read takes the path of a miss, but fetches only one word
 // and keeps nothing. With 64 sets a way is one 4 KiB page, which leaves no
 // aliases once virtual memory is added.
-module p_cache #(
+module rv_cache #(
     parameter int unsigned SETS     = 64,
     parameter int unsigned WAYS     = 8,
     parameter int unsigned WB_DEPTH = 4   // write buffer entries, power of two

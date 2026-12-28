@@ -3,7 +3,7 @@
 //   F  e_fetch: sequential fetch into a queue
 //   D  expand and decode, register read, static branch prediction
 //   X  ALU, branch resolution, address generation, privilege checks
-//   M  memory access, multiply, divide, floating point, CSR access, traps:
+//   M  cache access, multiply, divide, floating point, CSR access, traps:
 //      the commit point
 //   W  register write; a load waits here for its data
 //
@@ -26,7 +26,9 @@ module e_core
     parameter logic [63:0] IO_BASE  = 64'h0200_0000,  // device registers
     parameter logic [63:0] IO_SIZE  = 64'h1_0000,
     parameter int unsigned ITLB_DEPTH = 8,
-    parameter int unsigned DTLB_DEPTH = 8
+    parameter int unsigned DTLB_DEPTH = 8,
+    parameter int unsigned ICACHE_WAYS = 2,  // of 4 KiB
+    parameter int unsigned DCACHE_WAYS = 2
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -84,7 +86,7 @@ module e_core
     dec_t        dec;
   } uop_t;
 
-  logic x_valid, m_valid, w_valid;
+  logic x_valid, m_valid, w_valid, m_commit, lsu_idle;
   uop_t x, m;
 
   logic x_fire, d_fire, m_done, d_redirect, x_redirect, m_redirect, redirect;
@@ -147,8 +149,34 @@ module e_core
   assign f_bad       = f_known && (f_pf || (f_xlate && !f_hit) || !f_pmp_ok
                                    || !in_region(f_pa, RAM_BASE, RAM_SIZE));
   assign f_walk      = f_req && !f_known;
-  assign i_req_valid = f_req && f_known && !f_bad;
-  assign i_req_addr  = f_pa;
+
+  // Both caches answer a hit in the next cycle. They write through, so the
+  // walker and the instruction fetch find every store in the memory.
+  logic ic_ready, ic_valid, ic_err, ic_idle, i_m_we, dc_req, dc_ready, dc_we, dc_unc, dc_valid, dc_err;
+  logic [63:0] ic_rdata, i_m_wdata, dc_addr, dc_wdata, dc_rdata;
+  logic [7:0] i_m_wstrb, dc_wstrb;
+  rv_cache #(
+      .WAYS(ICACHE_WAYS)
+  ) u_icache (
+      .clk, .rst_n, .inval(m_commit && m.dec.fence_i), .wr_idle(ic_idle),
+      .req_valid(f_req && f_known && !f_bad), .req_ready(ic_ready), .req_we(1'b0), .req_unc(1'b0),
+      .req_err(1'b0), .req_addr(f_pa), .req_wdata('0), .req_wstrb('0),
+      .rsp_valid(ic_valid), .rsp_rdata(ic_rdata), .rsp_err(ic_err),
+      .m_req_valid(i_req_valid), .m_req_ready(i_req_ready), .m_req_we(i_m_we),
+      .m_req_addr(i_req_addr), .m_req_wdata(i_m_wdata), .m_req_wstrb(i_m_wstrb),
+      .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
+  );
+  rv_cache #(
+      .WAYS(DCACHE_WAYS)
+  ) u_dcache (
+      .clk, .rst_n, .inval(1'b0), .wr_idle(lsu_idle),
+      .req_valid(dc_req), .req_ready(dc_ready), .req_we(dc_we), .req_unc(dc_unc), .req_err(1'b0),
+      .req_addr(dc_addr), .req_wdata(dc_wdata), .req_wstrb(dc_wstrb),
+      .rsp_valid(dc_valid), .rsp_rdata(dc_rdata), .rsp_err(dc_err),
+      .m_req_valid(d_req_valid), .m_req_ready(d_req_ready), .m_req_we(d_req_we),
+      .m_req_addr(d_req_addr), .m_req_wdata(d_req_wdata), .m_req_wstrb(d_req_wstrb),
+      .m_rsp_valid(d_rsp_valid), .m_rsp_rdata(d_rsp_rdata)
+  );
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) f_wf_valid <= 1'b0;
@@ -168,8 +196,8 @@ module e_core
   ) u_fetch (
       .clk, .rst_n, .redirect,
       .redirect_pc(m_redirect ? m_target : x_redirect ? x_target : d_target), .rvc_en,
-      .req_valid(f_req), .req_ready(i_req_ready && f_known), .req_addr(f_va), .req_bad(f_bad),
-      .req_page_fault(f_pf), .rsp_valid(i_rsp_valid), .rsp_rdata(i_rsp_rdata),
+      .req_valid(f_req), .req_ready(ic_ready && f_known), .req_addr(f_va), .req_bad(f_bad),
+      .req_page_fault(f_pf), .rsp_valid(ic_valid), .rsp_rdata(ic_rdata),
       .out_valid(f_valid), .out_ready(d_fire), .out_pc(f_pc), .out_instr(f_instr), .out_rvc(f_rvc),
       .out_err(f_err), .out_err_second(f_err_second), .out_page_fault(f_page_fault)
   );
@@ -321,8 +349,8 @@ module e_core
   assign x_redirect = x_fire && x_taken != x_pred;
 
   // ------------------------------------------------------------------- memory
-  logic m_exc, m_intr, m_is_mem, m_resync, lsu_done, lsu_err, lsu_pf, lsu_idle, lsu_late;
-  logic csr_illegal, csr_go, csr_no_write, m_trap, m_commit;
+  logic m_exc, m_intr, m_is_mem, m_resync, lsu_done, lsu_err, lsu_pf, lsu_late;
+  logic csr_illegal, csr_go, csr_no_write, m_trap;
   logic [63:0] m_tval, m_wdata, m_next, lsu_rdata, lsu_err_addr, csr_rdata, trap_vector, mepc, sepc;
   logic [63:0] trap_tval, m_data;
   logic [3:0] m_cause, trap_cause;
@@ -338,12 +366,11 @@ module e_core
       .valid(m_is_mem && !w_stall), .load(m.dec.load), .store(m.dec.store), .atomic(m.dec.atomic),
       .fp(m.dec.rd_f), .funct5(m.instr[31:27]), .funct3(m.instr[14:12]), .addr(m_result),
       .wdata(m_wdata), .done(lsu_done), .rdata(lsu_rdata), .err(lsu_err), .page_fault(lsu_pf),
-      .err_addr(lsu_err_addr), .idle(lsu_idle), .late(lsu_late), .late_valid, .late_data,
+      .err_addr(lsu_err_addr), .late(lsu_late), .late_valid, .late_data,
       .xlate(sv39 && data_prv != PRV_M), .prv(data_prv), .sum, .mxr, .pmp, .tlb_flush,
       .walk(d_walk), .walk_vpn(d_walk_vpn), .walked(d_walked), .walk_ent, .walk_pf, .walk_af,
-      .req_valid(d_req_valid), .req_ready(d_req_ready), .req_we(d_req_we), .req_addr(d_req_addr),
-      .req_wdata(d_req_wdata), .req_wstrb(d_req_wstrb),
-      .rsp_valid(d_rsp_valid), .rsp_rdata(d_rsp_rdata)
+      .req_valid(dc_req), .req_ready(dc_ready), .req_we(dc_we), .req_unc(dc_unc), .req_addr(dc_addr),
+      .req_wdata(dc_wdata), .req_wstrb(dc_wstrb), .rsp_valid(dc_valid), .rsp_rdata(dc_rdata)
   );
 
   // These units start on the way into M and cannot be cancelled there.
@@ -524,7 +551,7 @@ module e_core
 
   // Fields that only earlier stages need
   logic unused;
-  assign unused = &{1'b0, m, div_busy};
+  assign unused = &{1'b0, m, div_busy, ic_err, ic_idle, i_m_we, i_m_wdata, i_m_wstrb, dc_err};
 
   // -------------------------------------------------------------------- trace
   assign trace_valid   = m_commit;

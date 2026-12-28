@@ -46,10 +46,11 @@ ISA        := rv64gc
 SPIKE_ARGS := -m2 --isa=$(ISA)_zicntr_zicclsm --priv=msu --pmpregions=16 --pmpgranularity=64 --triggers=0
 CORES      := e_core p_core
 SHARED_RTL := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv \
-                rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv)
+                rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv \
+                rv_ram.sv rv_cache.sv)
 E_RTL      := $(SHARED_RTL) $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_core.sv)
-P_RTL      := $(SHARED_RTL) $(ROOT)/rtl/shared/rv_ram.sv \
-              $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
+P_RTL      := $(SHARED_RTL) \
+              $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
 # The system around the core
 TB_SRC     := $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_clint.sv) \
@@ -137,25 +138,19 @@ $(CORES:%=rand_irq_%): rand_irq_%: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_t
 	$(call RAND_RUN,irq)
 
 $(BUILD)/synth/e_core.v: $(E_RTL)
-	@mkdir -p $(@D)
-	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
-
-synth_e_core: $(BUILD)/synth/e_core.v
-	yosys -q -l $(BUILD)/synth/e_core.log -p 'read_verilog $<; hierarchy -check -top e_core; script $(ROOT)/sim/synth.ys'
-	@grep -E 'number of cells|Number of cells' $(BUILD)/synth/e_core.log | tail -1
-
 $(BUILD)/synth/p_core.v: $(P_RTL)
+$(CORES:%=$(BUILD)/synth/%.v):
 	@mkdir -p $(@D)
 	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
 
 # The RAMs stay black boxes; in a chip they are macros, not gates.
-synth_p_core: $(BUILD)/synth/p_core.v
-	yosys -q -l $(BUILD)/synth/p_core.log -p 'read_verilog $<; hierarchy -check -top p_core; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
-	@grep -E 'umber of cells' $(BUILD)/synth/p_core.log | tail -1
+synth_e_core synth_p_core: synth_%: $(BUILD)/synth/%.v
+	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
+	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 
 # Delay of the logic between registers, without the registers themselves, wires
 # and RAMs. abc optimizes for speed only: its area scripts make paths longer.
-TIMING_YS = read_verilog $<; hierarchy -check -top $*; $(if $(filter p_core,$*),blackbox *rv_ram*;) \
+TIMING_YS = read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; \
             synth -flatten -run begin:abc; dfflibmap -liberty $(LIBERTY); \
             abc -liberty $(LIBERTY) -script $(ROOT)/sim/timing.abc; opt_clean; stat -liberty $(LIBERTY)
 timing_e_core timing_p_core: timing_%: $(BUILD)/synth/%.v

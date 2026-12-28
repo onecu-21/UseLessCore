@@ -23,6 +23,7 @@
     {"id": "P6", "core": "P-core", "what": "C", "state": "done"},
     {"id": "P7", "core": "P-core", "what": "F, D", "state": "done"},
     {"id": "P8", "core": "P-core", "what": "안정화와 튜닝", "state": "done"},
-    {"id": "E3", "core": "E-core", "what": "A, 특권 구조, Sv39, C, F, D", "state": "done"}
+    {"id": "E3", "core": "E-core", "what": "A, 특권 구조, Sv39, C, F, D", "state": "done"},
+    {"id": "E4", "core": "E-core", "what": "L1 캐시", "state": "done"}
   ]
 }

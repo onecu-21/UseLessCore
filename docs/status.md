@@ -34,3 +34,4 @@
 | P7 | P-core | F, D | 완료 |
 | P8 | P-core | 안정화와 튜닝 | 완료 |
 | E3 | E-core | A, 특권 구조, Sv39, C, F, D | 완료 |
+| E4 | E-core | L1 캐시 | 완료 |
