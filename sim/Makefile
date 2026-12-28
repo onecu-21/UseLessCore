@@ -8,8 +8,12 @@
 #   make -C sim p_core      the same for the P-core
 #   make -C sim rand        random programs on both cores, compared with Spike
 #                           (RAND_SEEDS=first:count picks others)
+#   make -C sim bench       benchmarks on both cores, compared with Spike and
+#                           then measured (cycles and IPC)
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
 #   make -C sim synth_p_core  the same for the P-core (about three minutes)
+#   make -C sim timing_e_core timing_p_core  estimate the longest path with a
+#                           standard cell library (needs LIBERTY)
 #   make -C sim check       all of the above
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 BUILD     := $(ROOT)/build
@@ -18,6 +22,7 @@ TESTS_OUT := $(BUILD)/tests
 PICOLIBC  ?= /usr/lib/picolibc/riscv64-unknown-elf/include
 SV2V      ?= $(HOME)/rv64-tools/bin/sv2v
 TESTFLOAT ?= $(HOME)/rv64-tools/src/berkeley-testfloat-3/build/Linux-x86_64-GCC/testfloat_gen
+LIBERTY   ?= $(HOME)/rv64-tools/lib/nangate45.lib
 SPIKE     ?= $(HOME)/rv64-tools/spike/bin/spike
 JOBS      ?= 8
 
@@ -30,6 +35,7 @@ VFLAGS := --cc --exe --build -j $(JOBS) --assert -Wall -Wno-SYNCASYNCNET --timin
 # Every core runs with two memories, because timing changes expose hazards.
 MEM_fast := -GMEM_LATENCY=1
 MEM_slow := -GMEM_LATENCY=5 -GMEM_STALL=1
+MEM_far  := -GMEM_LATENCY=20
 
 # Tests each core must pass now, and the ISA it is compared with. Both only
 # ever grow.
@@ -46,7 +52,7 @@ P_SELF     := $(ROOT)/tb/p_core/self_check.list
 P_ISA      := rv64gc
 P_SPIKE    := -m2 --isa=$(P_ISA)_zicntr_zicclsm $(M_S_U)
 P_RTL      := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_ram.sv rv_mem_arb.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv) \
-              $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_fetch.sv p_align.sv p_decode.sv \
+              $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo2.sv p_cache.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
 
 # Our own tests, named dir-p-*, next to the official ones.
@@ -57,8 +63,10 @@ RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest cexp testfloat e_core p_core rand rand_e_core rand_p_core rand_irq_p_core synth_e_core synth_p_core clean
-check: spike selftest cexp testfloat e_core p_core rand synth_e_core synth_p_core
+.PHONY: check tests spike selftest cexp testfloat e_core p_core rand rand_e_core rand_p_core rand_irq_p_core synth_e_core synth_p_core timing_e_core timing_p_core clean
+check: spike selftest cexp testfloat e_core p_core rand bench synth_e_core synth_p_core
+
+include $(ROOT)/sim/bench.mk
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
 	@mkdir -p $(BUILD)
@@ -150,6 +158,16 @@ $(BUILD)/synth/p_core.v: $(P_RTL)
 synth_p_core: $(BUILD)/synth/p_core.v
 	yosys -q -l $(BUILD)/synth/p_core.log -p 'read_verilog $<; hierarchy -check -top p_core; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
 	@grep -E 'umber of cells' $(BUILD)/synth/p_core.log | tail -1
+
+# Delay of the logic between registers, without the registers themselves, wires
+# and RAMs. abc optimizes for speed only: its area scripts make paths longer.
+TIMING_YS = read_verilog $<; hierarchy -check -top $*; $(if $(filter p_core,$*),blackbox *rv_ram*;) \
+            synth -flatten -run begin:abc; dfflibmap -liberty $(LIBERTY); \
+            abc -liberty $(LIBERTY) -script $(ROOT)/sim/timing.abc; opt_clean; stat -liberty $(LIBERTY)
+timing_e_core timing_p_core: timing_%: $(BUILD)/synth/%.v
+	yosys -q -l $(BUILD)/synth/$*_timing.log -p '$(TIMING_YS)'
+	@grep -o 'Delay = *[0-9.]* ps' $(BUILD)/synth/$*_timing.log | tail -1
+	@grep -h 'Chip area\|Start-point' $(BUILD)/synth/$*_timing.log | tail -2
 
 clean:
 	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/cexp $(BUILD)/fpu $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/rand $(BUILD)/synth

@@ -40,6 +40,13 @@ RVTEST_CODE_BEGIN
   CROSS(page0)
   CFGS(CFG(RW), CFG(RW), 0)             # two entries, both fine
   CROSS(page0)
+  # The start of the first page belongs to another entry. An access that only
+  # crosses the end of the page does not touch it.
+  GRAIN(pmpaddr0, page0)
+  PAGE(pmpaddr1, page0)
+  PAGE(pmpaddr2, page1)
+  CFGS(CFG(0), CFG(RW), CFG(RW))
+  CROSS(page0)
 
   # Two entries inside a page: an access may not touch both.
   GRAIN(pmpaddr0, page0 + 64)

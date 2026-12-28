@@ -113,7 +113,24 @@ module rv_fpu
   fflags_t sp2_flags, sp3_flags, sp4_flags;
   fp_t a2, c2;
   logic sign_p2, zero_p2;
-  logic signed [13:0] exp_p2;
+  // The product takes bits 105:0 of the sum. The addend starts 55 places
+  // further up and is shifted down to its weight; what falls off at the bottom
+  // is only sticky. If it is even larger than that, the product cannot do more
+  // than break a tie.
+  localparam int unsigned SumW = 161;
+  logic signed [13:0] exp_p, diff, sum_exp2;
+  logic [7:0] align, align2;
+  logic [5:0] c_tz;  // trailing zeros of the addend
+  logic c_top, c_lost2;
+  assign exp_p = 14'(a1.exp) + 14'(b1.exp) + 14'sd56;
+  assign diff  = exp_p - 14'(c1.exp);
+  assign c_top = !c1.zero && (a1.zero || b1.zero || diff < 0);
+  assign align = c_top || c1.zero ? 8'd0 : diff > 14'sd162 ? 8'd162 : diff[7:0];
+  always_comb begin
+    c_tz = '0;
+    for (int i = 52; i >= 0; i--) if (c1.man[i]) c_tz = 6'(i);
+  end
+
   logic [105:0] prod2;
   logic [63:0] x2;  // magnitude of an integer
   logic x2_neg;
@@ -138,7 +155,9 @@ module rv_fpu
     c2.sign   <= c_sign;
     sign_p2   <= a1.sign ^ b1.sign ^ op1.neg_p;
     zero_p2   <= a1.zero || b1.zero;
-    exp_p2    <= 14'(a1.exp) + 14'(b1.exp);
+    align2    <= align;
+    c_lost2   <= !c1.zero && align > 8'(SumW - 53) + 8'(c_tz);
+    sum_exp2  <= c_top ? 14'(c1.exp) : exp_p;
     prod2     <= a1.man * b1.man;
     x2        <= x_neg ? -x_ext : x_ext;
     x2_neg    <= x_neg;
@@ -185,26 +204,17 @@ module rv_fpu
   end
 
   // ------------------------------------------------------------------ stage 3
-  // The product takes bits 105:0. The addend starts 55 places further up and is
-  // shifted down to its weight; what falls off at the bottom is only sticky. If
-  // it is even larger than that, the product cannot do more than break a tie.
-  localparam int unsigned SumW = 161;
-  logic signed [13:0] diff, sum_exp;
-  logic [7:0] align;
-  logic [SumW-1:0] c_wide, c_shift;
-  logic c_lost, subtract, c_top;
-  logic [SumW:0] sum;
+  // Both differences are calculated, and the one that is not negative is used.
+  logic [SumW-1:0] p_wide, c_shift;
+  logic subtract;
+  logic [SumW:0] sum, sum_neg;
   assign subtract = sign_p2 != c2.sign;
-  assign diff     = exp_p2 + 14'sd56 - 14'(c2.exp);
-  assign c_top    = !c2.zero && (zero_p2 || diff < 0);
-  assign align    = c_top || c2.zero ? 8'd0 : diff > 14'sd162 ? 8'd162 : diff[7:0];
-  assign sum_exp  = c_top ? 14'(c2.exp) : exp_p2 + 14'sd56;
-  assign c_wide   = c2.zero ? '0 : {c2.man, 108'b0};
-  assign c_shift  = c_wide >> align;
-  assign c_lost   = (c_shift << align) != c_wide;
+  assign p_wide   = zero_p2 ? '0 : SumW'(prod2);
+  assign c_shift  = c2.zero ? '0 : {c2.man, 108'b0} >> align2;
   // With digits lost, the true difference lies just above the one less.
-  assign sum      = {1'b0, zero_p2 ? '0 : SumW'(prod2)}
-                  + ({1'b0, c_shift} ^ {(SumW + 1){subtract}}) + (SumW + 1)'(subtract && !c_lost);
+  assign sum      = {1'b0, p_wide} + ({1'b0, c_shift} ^ {(SumW + 1){subtract}})
+                  + (SumW + 1)'(subtract && !c_lost2);
+  assign sum_neg  = {1'b0, c_shift} - {1'b0, p_wide};
 
   // Conversion to integer
   logic [6:0] xi_sh;
@@ -249,13 +259,13 @@ module rv_fpu
       sp3_flags.nx <= !xi_bad && xi[63:0] != '0;
     end
 
-    sticky3    <= c_lost;
+    sticky3    <= c_lost2;
     zero_sign3 <= subtract ? op2.rm == RDN : sign_p2;
-    exp3       <= sum_exp;
+    exp3       <= sum_exp2;
     // Bits are only lost while the product is the larger one.
     if (subtract && sum[SumW]) begin
       sign3 <= c2.sign;
-      mag3  <= -sum[SumW-1:0];
+      mag3  <= sum_neg[SumW-1:0];
     end else begin
       sign3 <= sign_p2;
       mag3  <= sum[SumW-1:0];
@@ -272,9 +282,12 @@ module rv_fpu
   logic [7:0] lz;
   logic [SumW-1:0] norm;
   always_comb begin
-    lz = 8'(SumW);
-    for (int i = 0; i < SumW; i++) if (mag3[i]) lz = 8'(SumW - 1 - i);
-    norm = mag3 << lz;
+    // Shift in powers of two as long as only zeros are in front.
+    norm = mag3;
+    for (int k = 7; k >= 0; k--) begin
+      lz[k] = norm >> (SumW - (1 << k)) == '0;
+      if (lz[k]) norm = norm << (1 << k);
+    end
   end
 
   logic sign4, sticky4;
@@ -305,5 +318,5 @@ module rv_fpu
   end
 
   logic unused;
-  assign unused = &{1'b0, instr, op1, op2, op3, op4, b1, a2, c2};
+  assign unused = &{1'b0, instr, op1, op2, op3, op4, b1, a2, c2, sum_neg[SumW]};
 endmodule

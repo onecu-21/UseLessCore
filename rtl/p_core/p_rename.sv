@@ -32,6 +32,8 @@ module p_rename
 
     input  logic [3:0]       wake_valid,
     input  preg_t [3:0]      wake_preg,
+    input  logic             cancel,   // this register is not ready after all
+    input  preg_t            cancel_preg,
 
     input  logic [1:0]       cmt_we,   // committing register writes
     input  areg_t [1:0]      cmt_rd,
@@ -89,6 +91,7 @@ module p_rename
   always_comb begin
     ready_n = ready;
     for (int i = 0; i < 4; i++) if (wake_valid[i]) ready_n[wake_preg[i]] = 1'b1;
+    if (cancel) ready_n[cancel_preg] = 1'b0;
     for (int i = 0; i < 2; i++) begin
       rdy1[i] = ready_n[ps1[i]];
       rdy2[i] = ready_n[ps2[i]];

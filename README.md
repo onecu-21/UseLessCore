@@ -11,7 +11,7 @@ SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성�
 git submodule update --init --recursive
 ```
 
-`third_party/riscv-tests`는 공식 저장소 <https://github.com/riscv-software-src/riscv-tests>의 고정된 커밋이다.
+`third_party/riscv-tests`는 공식 저장소 <https://github.com/riscv-software-src/riscv-tests>의, `third_party/coremark`는 <https://github.com/eembc/coremark>의 고정된 커밋이다.
 
 ## 도구 설치 (Ubuntu 26.04)
 
@@ -43,6 +43,8 @@ make -C berkeley-testfloat-3/build/Linux-x86_64-GCC testfloat_gen SPECIALIZE_TYP
 
 합성 확인에는 `sv2v`도 필요하다. Ubuntu의 Yosys가 읽지 못하는 SystemVerilog 문법을 Verilog로 바꿔 준다. [sv2v 릴리스](https://github.com/zachjs/sv2v/releases)의 `sv2v-Linux.zip`(확인한 버전: v0.0.13)에서 `sv2v`를 꺼내 `~/rv64-tools/bin/sv2v`에 둔다.
 
+타이밍 추정에는 표준 셀 라이브러리가 필요하다. [OpenROAD-flow-scripts](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts)의 `flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib`를 `~/rv64-tools/lib/nangate45.lib`에 둔다.
+
 ## 테스트
 ```sh
 make -C sim check      # 아래를 모두 실행
@@ -53,7 +55,9 @@ make -C sim testfloat  # 부동소수점 연산기를 TestFloat와 비교
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim rand       # 랜덤 프로그램을 두 코어에서 실행하고 Spike와 비교
-make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 3분
+make -C sim bench      # 벤치마크를 Spike와 비교하고 IPC를 측정
+make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 5분
+make -C sim timing_e_core timing_p_core  # 가장 느린 경로 추정. `check`에는 들어 있지 않다
 ```
 
 코어별 필수 테스트 목록은 `tb/<코어>/required.list`에 있다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다. 모든 코어 테스트는 빠른 메모리(fast)와, 느리고 무작위로 멈추는 메모리(slow)에서 각각 실행한다.

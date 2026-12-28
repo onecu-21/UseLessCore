@@ -90,6 +90,13 @@ package rv_pkg;
   localparam logic [3:0] CAUSE_ECALL_U          = 4'd8;  // plus the mode: 9 S, 11 M
   localparam logic [3:0] CAUSE_ECALL_M          = 4'd11;
 
+  // Whether an address is in a region. Sizes must be powers of two, and the
+  // base a multiple of the size.
+  function automatic logic in_region(input logic [63:0] addr, input logic [63:0] base,
+                                     input logic [63:0] size);
+    return ((addr ^ base) & ~(size - 64'd1)) == '0;
+  endfunction
+
   // CSR addresses
   localparam logic [11:0] CSR_CYCLE         = 12'hC00;
   localparam logic [11:0] CSR_TIME          = 12'hC01;

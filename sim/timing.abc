@@ -1,0 +1,1 @@
+strash; map -B 0.9; topo; buffer -c -N 24; upsize; dnsize; stime -p

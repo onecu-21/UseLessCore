@@ -83,6 +83,15 @@ RVTEST_CODE_BEGIN
   ld x22, -4(x5)
   ld x22, 4(x5)
 
+  # An LR or SC that traps leaves the reservation alone.
+  la x6, scratch
+  lr.d x24, (x6)
+  TRAP(12, CAUSE_STORE_ACCESS, sc.d x23, x10, (x5))
+  sc.d x25, x10, (x6)
+  lr.d x24, (x6)
+  TRAP(13, CAUSE_LOAD_ACCESS, lr.d x23, (x5))
+  sc.d x25, x10, (x6)
+
   # Reserved encodings
   TRAP(9, CAUSE_ILLEGAL_INSTRUCTION, .word 0x10b5252f)   # lr.w with rs2
   TRAP(10, CAUSE_ILLEGAL_INSTRUCTION, .word 0x00b5052f)  # amoadd.b

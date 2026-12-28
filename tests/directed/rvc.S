@@ -122,6 +122,19 @@ RVTEST_CODE_BEGIN
   RUN_AT -2
 
   # -------------------------------------------------- without extension C
+  # It holds from the very next instruction on.
+  la s11, 1f
+  .option push
+  .option rvc
+  .align 2
+  csrci misa, MISA_C
+  c.addi a0, 1                          # illegal
+  c.addi a0, 2
+1:
+  csrsi misa, MISA_C
+  c.addi a0, 3
+  c.addi a0, 4
+  .option pop
   .align 2
   csrci misa, MISA_C
   csrr a1, misa

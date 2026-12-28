@@ -2,7 +2,7 @@
 
 <!-- docs/status.json에서 자동 생성. 직접 고치지 말 것 -->
 
-P7 완료: P-core가 공식 테스트 246개를 모두, E-core가 RV64IM의 68개를 통과. 다음은 P-core 튜닝(P8), 그다음 E-core의 나머지 확장(E3)
+P8 완료: P-core가 공식 테스트 246개를 모두 통과하고 튜닝을 마침(CoreMark IPC 1.28). E-core는 RV64IM의 68개를 통과. 다음은 E-core의 나머지 확장(E3)
 
 ## 테스트
 
@@ -32,5 +32,5 @@ P7 완료: P-core가 공식 테스트 246개를 모두, E-core가 RV64IM의 68�
 | P5 | P-core | Sv39 | 완료 |
 | P6 | P-core | C | 완료 |
 | P7 | P-core | F, D | 완료 |
-| P8 | P-core | 안정화와 튜닝 | 예정 |
+| P8 | P-core | 안정화와 튜닝 | 완료 |
 | E3 | E-core | A, 특권 구조, Sv39, C, F, D | 예정 |

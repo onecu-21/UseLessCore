@@ -54,7 +54,7 @@ module rv_ptw
   end
   assign addr        = {base, index, 3'b000};
   assign m_req_addr  = {8'b0, addr};
-  assign table_ok    = pmp_ok && m_req_addr - RAM_BASE < RAM_SIZE;
+  assign table_ok    = pmp_ok && in_region(m_req_addr, RAM_BASE, RAM_SIZE);
   assign m_req_valid = state == REQ && table_ok && !flush;
 
   // The walker reads with the rights of S mode.

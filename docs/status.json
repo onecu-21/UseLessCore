@@ -1,5 +1,5 @@
 {
-  "phase": "P7 완료: P-core가 공식 테스트 246개를 모두, E-core가 RV64IM의 68개를 통과. 다음은 P-core 튜닝(P8), 그다음 E-core의 나머지 확장(E3)",
+  "phase": "P8 완료: P-core가 공식 테스트 246개를 모두 통과하고 튜닝을 마침(CoreMark IPC 1.28). E-core는 RV64IM의 68개를 통과. 다음은 E-core의 나머지 확장(E3)",
   "suites": [
     {"name": "rv64ui", "total": 110, "e_core": 55, "p_core": 110},
     {"name": "rv64um", "total": 26, "e_core": 13, "p_core": 26},
@@ -22,7 +22,7 @@
     {"id": "P5", "core": "P-core", "what": "Sv39", "state": "done"},
     {"id": "P6", "core": "P-core", "what": "C", "state": "done"},
     {"id": "P7", "core": "P-core", "what": "F, D", "state": "done"},
-    {"id": "P8", "core": "P-core", "what": "안정화와 튜닝", "state": "todo"},
+    {"id": "P8", "core": "P-core", "what": "안정화와 튜닝", "state": "done"},
     {"id": "E3", "core": "E-core", "what": "A, 특권 구조, Sv39, C, F, D", "state": "todo"}
   ]
 }

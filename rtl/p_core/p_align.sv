@@ -46,6 +46,7 @@ module p_align
   logic [1:0] emit;
   logic keep;             // the block ends with a first half
   logic [2:0] at, stop;
+  logic [1:0] tail_p;     // last parcel of the instruction
   always_comb begin
     emit = '0;
     keep = 1'b0;
@@ -58,8 +59,10 @@ module p_align
       out[i].rvc         = 1'b1;
       out[i].page_fault  = b.page_fault;
       out[i].pred_target = {b.target, 1'b0};
-      out[i].ghr         = b.ghr;
-      out[i].ctr         = b.ctr;
+      out[i].bp.ghr      = b.bp.ghr;
+      out[i].bp.ras      = b.bp.ras;
+      out[i].bp.useful   = b.bp.useful;
+      out[i].bp.way      = b.bp.victim;
       if (at != stop && !keep && !(i == 1 && b.err)) begin
         if (i == 0 && half_valid) begin
           out[i].pc         = {half_pc, 1'b0};
@@ -87,6 +90,16 @@ module p_align
         end
       end
       out[i].pred_taken = emit[i] && b.taken && at == stop && !out[i].err;
+      tail_p = at[1:0] - 2'd1;
+      for (int w = 0; w < 2; w++) begin
+        if (b.bp.way[w].hit && b.bp.way[w].slot == tail_p) begin
+          out[i].bp.known = 1'b1;
+          out[i].bp.way   = w == 1;
+          out[i].bp.dir   = b.bp.way[w].dir;
+        end
+        if (b.bp.way[w].hit && b.bp.way[w].kind == BR_COND && b.bp.way[w].slot < tail_p)
+          out[i].bp.earlier = out[i].bp.earlier + 2'd1;
+      end
     end
     last  = at == stop || keep || b.err;
     pos_n = at[1:0];

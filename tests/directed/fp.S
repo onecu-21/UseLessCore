@@ -44,6 +44,18 @@ RVTEST_CODE_BEGIN
   __VA_ARGS__;                                                 \
   csrr a1, sstatus
 
+  # Loaded values as each operand of the next instruction
+  .irp n, 0, 1, 2
+  fld f6, 8*\n(s0)
+  fmadd.d f7, f6, f3, f4
+  fmv.d.x f6, x0
+  fld f6, 8*\n(s0)
+  fmadd.d f8, f3, f6, f4
+  fmv.d.x f6, x0
+  fld f6, 8*\n(s0)
+  fmadd.d f9, f3, f4, f6
+  fmv.d.x f6, x0
+  .endr
 
   csrw fcsr, x0
 #define EACH(H)                                                \

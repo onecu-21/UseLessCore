@@ -19,10 +19,14 @@ package p_pkg;
   localparam int unsigned IBUF_DEPTH = 8;
   localparam int unsigned UOPQ_DEPTH = 8;
   localparam int unsigned RAS_DEPTH  = 16;
-  localparam int unsigned BTB_DEPTH  = 512;
+  localparam int unsigned BTB_SETS   = 256;  // of two
+  localparam int unsigned BIM_DEPTH  = 256;  // blocks with four counters
+  localparam int unsigned TAGE_N     = 3;
+  localparam int unsigned TAGE_DEPTH = 512;
+  localparam int unsigned TAGE_TAG   = 8;
   localparam int unsigned ITLB_DEPTH = 16;
   localparam int unsigned DTLB_DEPTH = 32;
-  localparam int unsigned GHR_W      = 12;  // the PHT has 2**GHR_W counters
+  localparam int unsigned GHR_W      = 40;  // branch history
 
   typedef logic [$clog2(ROB_DEPTH):0]    rob_id_t;
   typedef logic [$clog2(LQ_DEPTH):0]     lq_id_t;
@@ -32,6 +36,68 @@ package p_pkg;
   typedef logic [$clog2(PREGS)-1:0]      preg_t;  // p0 is always zero (x0)
   typedef logic [$clog2(RAS_DEPTH)-1:0]  ras_ptr_t;
   typedef logic [GHR_W-1:0]              ghr_t;
+
+  typedef enum logic [1:0] {BR_COND, BR_JUMP, BR_CALL, BR_RET} br_kind_e;
+
+  // Direction prediction and where it came from
+  typedef struct packed {
+    logic       has_tag; // from tagged table `prov`, else from the plain counters
+    logic [1:0] prov;
+    logic [2:0] ctr;     // signed if has_tag, else two bits unsigned
+    logic       alt;     // what the next best table says
+  } dir_t;
+
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic dir_taken(input dir_t d);
+    return d.has_tag ? !d.ctr[2] : d.ctr[1];
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  // Known jump in a block
+  typedef struct packed {
+    logic       hit;
+    br_kind_e   kind;
+    logic [1:0] slot;  // its last parcel
+    dir_t       dir;
+  } bway_t;
+
+  // State of the predictor before a block, and what it knew about the block
+  typedef struct packed {
+    ghr_t              ghr;
+    ras_ptr_t          ras;
+    logic [TAGE_N-1:0] useful;  // of the entries that were read
+    logic              victim;
+    bway_t [1:0]       way;
+  } bpred_t;
+
+  // The same for one instruction
+  typedef struct packed {
+    ghr_t              ghr;      // before its block
+    ras_ptr_t          ras;
+    logic [TAGE_N-1:0] useful;
+    logic              known;
+    logic              way;      // where it is, or should go, in the BTB
+    logic [1:0]        earlier;  // known branches before it in the block
+    dir_t              dir;
+  } binfo_t;
+
+  // History right before an instruction
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic ghr_t ghr_at(input binfo_t b);
+    return b.ghr << b.earlier;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+
+  // Where fetch has to go on, and the predictor state there
+  typedef struct packed {
+    logic [63:0] pc;
+    logic        restore;  // the rest is valid
+    ghr_t        ghr;
+    ras_ptr_t    ras;
+    logic        call;     // write `link` to entry `ras`
+    logic [63:1] link;
+    logic        nopred;   // no prediction for the first block
+  } redirect_t;
 
   // Fetched block of 8 bytes. Its parcels (2 bytes each) `first` to `last` are
   // on the predicted path.
@@ -44,8 +110,7 @@ package p_pkg;
     logic [1:0]  last;
     logic        taken;       // a jump that ends with parcel `last` is predicted
     logic [63:1] target;
-    ghr_t        ghr;         // history before this block
-    logic [1:0]  ctr;         // direction counter read for this block
+    bpred_t      bp;
   } block_t;
 
   // Instruction with the prediction that was made for it.
@@ -59,8 +124,7 @@ package p_pkg;
     logic        page_fault;  // kind of the error
     logic        pred_taken;
     logic [63:0] pred_target;
-    ghr_t        ghr;         // of the block with the last parcel
-    logic [1:0]  ctr;
+    binfo_t      bp;
   } finstr_t;
 
   typedef struct packed {
@@ -73,10 +137,12 @@ package p_pkg;
     logic        page_fault;
     dec_t        dec;
     logic [63:0] pred_next;
-    ghr_t        ghr;
-    logic [1:0]  ctr;
-    ras_ptr_t    ras_ptr;  // stack pointer after this instruction
   } uop_t;
+
+  typedef struct packed {
+    uop_t   u;
+    binfo_t bp;
+  } dop_t;  // decoded, before dispatch
 
   // What the issue queue needs to schedule an instruction.
   typedef struct packed {
@@ -153,13 +219,25 @@ package p_pkg;
   // Predictor update
   typedef struct packed {
     logic        valid;
-    logic        cond;
+    br_kind_e    kind;
     logic        taken;
-    logic [63:1] pc;  // of the last parcel of the instruction
+    logic        miss;  // the prediction was wrong
+    logic [63:1] pc;    // of the last parcel of the instruction
     logic [63:1] target;
-    ghr_t        ghr;
-    logic [1:0]  ctr;
+    binfo_t      bp;
   } train_t;
+
+  function automatic logic is_link(input logic [4:0] r);
+    return r == 5'd1 || r == 5'd5;
+  endfunction
+
+  // Kind of a JAL or JALR
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic br_kind_e jump_kind(input logic [31:0] instr);
+    if (is_link(instr[11:7])) return BR_CALL;
+    return !instr[3] && is_link(instr[19:15]) ? BR_RET : BR_JUMP;
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   function automatic logic younger(input rob_id_t a, input rob_id_t b, input rob_id_t head);
     return rob_id_t'(a - head) > rob_id_t'(b - head);
