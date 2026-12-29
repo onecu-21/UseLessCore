@@ -1,7 +1,8 @@
 // Register renaming: map table, free list, ready bits and branch checkpoints.
 //
 // A checkpoint holds the map right after a branch, so a misprediction is
-// undone in one cycle. Traps restore the committed map instead. The caller
+// undone in one cycle. Traps restore the committed map instead. A checkpoint is
+// free again when its branch and all before it are resolved. The caller
 // renames at most BPORTS checkpointed instructions per cycle.
 module p_rename
   import p_pkg::*;
@@ -39,7 +40,9 @@ module p_rename
     input  areg_t [DW-1:0]   cmt_rd,
     input  preg_t [DW-1:0]   cmt_pdst,
     input  preg_t [DW-1:0]   cmt_pold,
-    input  logic [DW-1:0]    cmt_ck,
+
+    input  logic [BPORTS-1:0] res_valid,  // these branches will not flush any more
+    input  ck_id_t [BPORTS-1:0] res_ck,
 
     output lq_id_t           flush_lq,  // queue tails to restore
     output sq_id_t           flush_sq,
@@ -64,6 +67,7 @@ module p_rename
   fl_ptr_t [DW-1:0] fl_heads;
   fl_ptr_t fl_tail_n;
   ck_id_t ck_head_n;
+  logic [CKPTS-1:0] ck_done;
   logic [DW-1:0][FlW-1:0] free_at;
   ckpt_t ckpts[CKPTS];
   ckpt_t restore;
@@ -138,14 +142,18 @@ module p_rename
     fl_chead_n  = fl_chead;
     fl_tail_n   = fl_tail;
     free_at     = '0;
-    ck_head_n   = ck_head;
     for (int i = 0; i < DW; i++) begin
       if (cmt_we[i]) crat_n[cmt_rd[i]] = cmt_pdst[i];
       fl_chead_n    = fl_chead_n + fl_ptr_t'(cmt_we[i]);
       free_at[i]    = fl_tail_n[FlW-1:0];
       fl_tail_n     = fl_tail_n + fl_ptr_t'(cmt_we[i]);
-      ck_head_n     = ck_head_n + ck_id_t'(cmt_ck[i]);
     end
+  end
+
+  always_comb begin
+    ck_head_n = ck_head;
+    for (int i = 0; i < DW; i++)
+      if (ck_head_n != ck_tail && ck_done[ck_head_n[CkW-1:0]]) ck_head_n = ck_head_n + 1'b1;
   end
 
   assign restore  = ckpts[flush.ck[CkW-1:0]];
@@ -170,6 +178,7 @@ module p_rename
       fl_tail  <= fl_ptr_t'(FREE_DEPTH);
       ck_head  <= '0;
       ck_tail  <= '0;
+      ck_done  <= '0;
       ready    <= '1;
     end else begin
       ready <= ready_n;
@@ -180,6 +189,10 @@ module p_rename
       fl_tail  <= fl_tail_n;
       fl_chead <= fl_chead_n;
       ck_head  <= ck_head_n;
+      for (int i = 0; i < DW; i++) if (valid[i] && ckpt[i]) ck_done[ck[i][CkW-1:0]] <= 1'b0;
+      for (int k = 0; k < BPORTS; k++) if (res_valid[k]) ck_done[res_ck[k][CkW-1:0]] <= 1'b1;
+      // Not before its flush, for those after it may be resolved already.
+      if (flush.valid && !flush.all) ck_done[flush.ck[CkW-1:0]] <= 1'b1;
 
       if (flush.valid && flush.all) begin
         rat     <= crat_n;

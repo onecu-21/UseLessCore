@@ -1,4 +1,4 @@
-// P-core: four-wide, out of order, with physical register renaming.
+// P-core: six-wide, out of order, with physical register renaming.
 //
 //   fetch     p_fetch + instruction cache, into a buffer
 //   decode    p_decode, into the uop queue
@@ -8,7 +8,7 @@
 //   read      physical registers, with bypass from the integer ports
 //   execute   ALUs, branches (ports 0 and 3), CSRs (port 0), multiply and divide
 //             (port 1), address generation (memory ports), then address checks
-//   commit    in order, up to four per cycle; stores reach the cache after it
+//   commit    in order, up to six per cycle; stores reach the cache after it
 //
 // CSR instructions, trap returns, WFI and fences run alone: they wait for an
 // empty ROB and hold back everything younger until they commit. So the mode
@@ -361,7 +361,7 @@ module p_core
     end
   end
 
-  logic [DW-1:0] c_valid, c_we, c_ck;
+  logic [DW-1:0] c_valid, c_we;
   areg_t [DW-1:0] c_rd;
   preg_t [DW-1:0] c_pdst, c_pold;
   rob_ent_t [DW-1:0] c_ent;
@@ -380,7 +380,8 @@ module p_core
       .clk, .rst_n, .flush, .ok(rn_ok), .valid(go),
       .rs1(a_rs1), .rs2(a_rs2), .rs3(a_rs3), .rd(a_rd), .rd_we, .ckpt(has_ck), .lq_next, .sq_next,
       .ps1, .ps2, .ps3, .pdst, .pold, .rdy1, .rdy2, .rdy3, .ck, .wake_valid, .wake_preg, .cancel(ld_cancel), .cancel_preg(ld_cancel_preg),
-      .cmt_we(c_we), .cmt_rd(c_rd), .cmt_pdst(c_pdst), .cmt_pold(c_pold), .cmt_ck(c_ck),
+      .cmt_we(c_we), .cmt_rd(c_rd), .cmt_pdst(c_pdst), .cmt_pold(c_pold),
+      .res_valid(b_right), .res_ck(b_ck),
       .flush_lq, .flush_sq, .all_free(rn_all_free)
   );
 
@@ -718,7 +719,7 @@ module p_core
   uop_t [BPORTS-1:0] b;
   binfo_t [BPORTS-1:0] b_bp;
   br_kind_e [BPORTS-1:0] b_kind;
-  logic [BPORTS-1:0] b_live, cmp, taken, b_exc, b_mispredict;
+  logic [BPORTS-1:0] b_live, cmp, taken, b_exc, b_mispredict, b_right;
   logic [BPORTS-1:0][63:0] b_sum, b_target, b_next, link;
   rob_id_t [BPORTS-1:0] b_rob;
   ck_id_t [BPORTS-1:0] b_ck;
@@ -745,6 +746,7 @@ module p_core
     assign b_next[k]       = taken[k] ? b_target[k] : link[k];
     assign b_exc[k]        = taken[k] && b_target[k][1] && !rvc_en;
     assign b_kind[k]       = b[k].dec.branch ? BR_COND : jump_kind(b[k].instr);
+    assign b_right[k] = b_live[k] && (b[k].dec.branch || b[k].dec.jalr) && !b_exc[k] && !b_mispredict[k];
     assign b_mispredict[k] = (b[k].dec.branch || b[k].dec.jalr) && !b_exc[k] && b_next[k] != b[k].pred_next;
   end
 
@@ -1007,7 +1009,6 @@ module p_core
       rob_new[i].fp      = is_fp[i] && !(u[i].instr[4] && u[i].instr[31:27] == 5'b11100);
       rob_new[i].pdst    = pdst[i];
       rob_new[i].pold    = pold[i];
-      rob_new[i].ck      = has_ck[i];
       rob_new[i].load    = is_load[i];
       rob_new[i].store   = is_store[i];
       rob_new[i].mret    = u[i].dec.mret;
@@ -1045,7 +1046,6 @@ module p_core
     c_num      = '0;
     for (int i = 0; i < DW; i++) begin
       c_we[i]   = c_valid[i] && c_ent[i].rd_we;
-      c_ck[i]   = c_valid[i] && c_ent[i].ck;
       c_rd[i]   = {c_ent[i].rd_f, c_ent[i].instr[11:7]};
       c_pdst[i] = c_ent[i].pdst;
       c_pold[i] = c_ent[i].pold;

@@ -38,6 +38,7 @@
     {"id": "P18", "core": "P-core", "what": "로드 2개, ALU 4개, 분기 2개, ROB 128", "state": "done"},
     {"id": "P19", "core": "P-core", "what": "스토어 주소를 기다리지 않는 로드", "state": "done"},
     {"id": "E6", "core": "E-core", "what": "효율: PMP 검사기 하나로 합치기", "state": "done"},
-    {"id": "P20", "core": "P-core", "what": "명령 가져오기 32바이트", "state": "done"}
+    {"id": "P20", "core": "P-core", "what": "명령 가져오기 32바이트", "state": "done"},
+    {"id": "P21", "core": "P-core", "what": "6-wide, 체크포인트를 일찍 비우기", "state": "done"}
   ]
 }

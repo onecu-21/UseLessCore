@@ -5,7 +5,7 @@
 package p_pkg;
   import rv_pkg::*;
 
-  localparam int unsigned DW         = 4;   // instructions decoded, renamed and committed per cycle
+  localparam int unsigned DW         = 6;   // instructions decoded, renamed and committed per cycle
   localparam int unsigned FETCH_W    = 16;  // parcels (2 bytes) in a fetched block, 4 to 16
   localparam int unsigned IPORTS     = 4;   // integer issue ports: two queues with two each
   localparam int unsigned BPORTS     = 2;   // of these, for branches: ports 0 and 3
@@ -22,7 +22,7 @@ package p_pkg;
   localparam int unsigned WAIT_AGE   = 17;   // log2 of the cycles until they are forgotten
   localparam int unsigned CKPTS      = 16;  // unresolved or uncommitted branches
   localparam int unsigned IQ_INT     = 24;  // each of the two
-  localparam int unsigned IQ_MEM     = 24;
+  localparam int unsigned IQ_MEM     = 32;
   localparam int unsigned IQ_FP      = 16;
   localparam int unsigned BLKQ_DEPTH = 4;   // fetched blocks that are not cut yet
   localparam int unsigned IBUF_DEPTH = 32;
@@ -240,7 +240,6 @@ package p_pkg;
     logic        fp;      // has exception flags
     preg_t       pdst;
     preg_t       pold;
-    logic        ck;
     logic        load;
     logic        store;
     logic        mret;

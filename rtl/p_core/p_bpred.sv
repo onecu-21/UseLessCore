@@ -52,6 +52,8 @@ module p_bpred
   way_t next_way, try_;
 
   // Known jumps only change if they had the wrong target.
+  // Tags are stored inverted: an empty entry (all zero) must not look like a jump
+  // in the lowest part of the memory.
   assign btb_we = train.valid && train.taken && (!train.bp.known || train.miss)
                 ? BTB_WAYS'(1) << train.bp.way : '0;
 
@@ -61,9 +63,9 @@ module p_bpred
     ) u_btb (
         .clk, .re(1'b1), .raddr(next_block[BLK+:SetW]), .rdata(btb_q[w]),
         .we(btb_we[w]), .waddr(train.pc[BLK+:SetW]),
-        .wdata({train.pc[BLK+SetW+:BtbTagW], train.pc[BLK-1:1], train.kind, train.target})
+        .wdata({~train.pc[BLK+SetW+:BtbTagW], train.pc[BLK-1:1], train.kind, train.target})
     );
-    assign match[w] = btb_q[w].tag == block[BLK+SetW+:BtbTagW];
+    assign match[w] = btb_q[w].tag == ~block[BLK+SetW+:BtbTagW];
   end
   // Round robin, but not over a jump of the same block
   always_comb begin
