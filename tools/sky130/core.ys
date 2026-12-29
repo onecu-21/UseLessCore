@@ -1,0 +1,16 @@
+# The P-core in SKY130 cells, with its hierarchy, so that every cell keeps the
+# name of its block. The RAMs are left out; in a chip they are macros.
+read_verilog build/sky/p_core.v
+hierarchy -check -top p_core
+blackbox *rv_ram*
+synth -top p_core -run begin:abc
+dfflibmap -liberty build/sky/sky130.lib
+abc -liberty build/sky/sky130.lib -D 8000
+setundef -zero
+hilomap -hicell sky130_fd_sc_hd__conb_1 HI -locell sky130_fd_sc_hd__conb_1 LO
+tee -o build/sky/rams.txt select -list t:*rv_ram*
+tee -o build/sky/stat.txt stat -liberty build/sky/sky130.lib
+delete t:*rv_ram*
+splitnets
+opt_clean -purge
+write_verilog -noattr -noexpr -nohex -nodec build/sky/p_core_sky.v
