@@ -176,23 +176,30 @@ module s_l2
 
   for (genvar b = 0; b < BANKS; b++) begin : g_bank
     // Cores go before the others, but not for ever. Within a group, take turns;
-    // each group remembers its own last one.
+    // each group remembers its own last one. A turn is up to eight requests, to
+    // the end of a line: two agents that read along the same lines would stay side
+    // by side with single requests and meet again in every bank.
     logic [N-1:0] group, after;
     logic [1:0][AW-1:0] last;
+    logic [1:0] keep;
+    logic [1:0][2:0] turns;
+    logic stay, more;
     logic [$clog2(PATIENCE+1)-1:0] passed;
-    logic cores_want, others_want, others_turn;
+    logic cores_want, others_want, others_turn, hold;
     if (OTHERS != 0) begin : g_others
       assign others_want = want[b][N-1:CORES] != '0;
     end else begin : g_no_others
       assign others_want = 1'b0;
     end
     assign cores_want  = want[b][CORES-1:0] != '0;
-    assign others_turn = others_want && (!cores_want || passed == ($clog2(PATIENCE + 1))'(PATIENCE));
+    assign others_turn = others_want && (!cores_want || passed == ($clog2(PATIENCE + 1))'(PATIENCE)
+        || (hold && want[b][last[1]]));
     always_comb begin
       for (int a = 0; a < N; a++) begin
         group[a] = want[b][a] && (a >= CORES) == others_turn;
         after[a] = group[a] && AW'(a) > last[others_turn];
       end
+      stay = keep[others_turn] && group[last[others_turn]];
       grant[b]   = '0;
       b_agent[b] = '0;
       for (int a = N - 1; a >= 0; a--)
@@ -201,6 +208,11 @@ module s_l2
           grant[b][a] = 1'b1;
           b_agent[b]  = AW'(a);
         end
+      if (stay) begin
+        grant[b]                    = '0;
+        grant[b][last[others_turn]] = 1'b1;
+        b_agent[b]                  = last[others_turn];
+      end
     end
     assign b_valid[b] = want[b] != '0;
     assign b_fire[b]  = b_valid[b] && b_ready[b];
@@ -213,6 +225,7 @@ module s_l2
       for (int a = 0; a < N; a++) if (grant[b][a]) r |= head[a];
     end
     assign src_all = grant[b];
+    assign more    = r.addr[5:3] != 3'd7 && !(stay && turns[others_turn] == 3'd6);
     assign src     = src_all[CORES-1:0];
 
     // Who asked, for the answers
@@ -223,13 +236,19 @@ module s_l2
     always_ff @(posedge clk or negedge rst_n) begin
       if (!rst_n) begin
         last   <= '0;
+        keep   <= '0;
+        hold   <= '0;
+        turns  <= '0;
         passed <= '0;
         who_w  <= '0;
         who_r  <= '0;
       end else begin
         if (b_fire[b]) begin
-          last[others_turn] <= b_agent[b];
+          last[others_turn]  <= b_agent[b];
+          keep[others_turn]  <= more;
+          turns[others_turn] <= stay ? turns[others_turn] + 1'b1 : '0;
           who_w <= who_w + 1'b1;
+          hold <= others_turn && cores_want && more;  // the same agent goes on
           if (others_turn || !others_want) passed <= '0;
           else passed <= passed + 1'b1;
         end

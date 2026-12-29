@@ -58,6 +58,7 @@ module tb_l2;
   int unsigned check_line[BANKS];
   logic [CORES-1:0] check_src[BANKS];
   int unsigned seed, total, sent = 0, got = 0, errors = 0, probes = 0, scs = 0, scs_good = 0, longest = 0;
+  int unsigned place[N];
   int unsigned p_idle, p_write, p_atomic, p_seq, p_slow, lines, left, r, k;
   logic speed, fair, resetting = 0;
   logic [63:0] old;
@@ -119,16 +120,17 @@ module tb_l2;
       r = rnd(12);
       q.funct5 = r < 3 ? 5'd3 : r == 3 ? 5'd1 : 5'((r - 4) * 4);
     end
-    if (speed) begin  // every agent reads its own 4 KiB again and again
-      word[n] = (cycles == 0 ? 0 : word[n] % 512 + 1) % 512 + n * 512;
+    if (speed) begin  // every agent reads its own 4 KiB again and again, each from another bank
+      place[n] = cycles == 0 ? n * 8 : place[n] + 1;
       q = '0;
-      q.addr = BASE[39:3] + 37'(word[n]);
+      q.addr = BASE[39:3] + 37'(place[n] % 512) + 37'(n * 512);
     end
     if (fair) begin
       q = '0;
       q.addr = BASE[39:3] + 37'(n % 8);
     end
-    req_valid[n] <= speed || fair || rnd(100) >= p_idle;
+    // With +fair the others stop now and then, so that they pass on their turn.
+    req_valid[n] <= speed || (fair ? n < CORES || rnd(100) < 60 : rnd(100) >= p_idle);
     req[n]       <= q;
   endtask
 
