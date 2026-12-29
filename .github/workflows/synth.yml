@@ -1,0 +1,68 @@
+# Synthesis on GitHub's servers: the P-core needs more memory and time than a
+# desktop computer likes to give. The versions are those of the numbers in docs/.
+name: synthesis
+
+on:
+  push:
+    branches: [main]
+    paths: ['rtl/**', 'sim/Makefile', 'sim/synth.ys', 'sim/timing.abc', '.github/workflows/synth.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synth:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [synth_e_core, synth_p_core, synth_memsys, timing_e_core, timing_p_core, timing_memsys]
+    env:
+      SV2V_URL: https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
+      SV2V_SHA: 552799a1d76cd177b9b4cc63a3e77823a3d2a6eb4ec006569288abeff28e1ff8
+      LIB_URL: https://raw.githubusercontent.com/The-OpenROAD-Project/OpenROAD-flow-scripts/6c6fc7e21b2d0b5b88b1a52d0a5860ea4d88e9e5/flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib
+      LIB_SHA: 8d540a4d4cf6d09d27c87ad067857a9c0c2eeb023ab7a56e058cd3113db4e9b1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 12G /swap-synth && sudo chmod 600 /swap-synth
+          sudo mkswap /swap-synth && sudo swapon /swap-synth
+          free -g; df -h /
+      - name: Download sv2v and the cell library
+        run: |
+          mkdir -p tools-ci build/synth
+          curl -sSfL --retry 5 -o sv2v.zip "$SV2V_URL"
+          echo "$SV2V_SHA  sv2v.zip" | sha256sum -c
+          unzip -qj sv2v.zip sv2v-Linux/sv2v -d tools-ci && chmod +x tools-ci/sv2v
+          curl -sSfL --retry 5 -o tools-ci/nangate45.lib "$LIB_URL"
+          echo "$LIB_SHA  tools-ci/nangate45.lib" | sha256sum -c
+      - name: ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          # Debian 13 has Yosys 0.52
+          docker run --rm -v "$PWD:/w" -w /w -e TARGET debian:trixie bash -euo pipefail -c '
+            apt-get -qq update >/dev/null
+            apt-get -qq install -y --no-install-recommends yosys make time >/dev/null 2>&1
+            yosys -V | tee /dev/stderr | grep -q "^Yosys 0\.52 "
+            /usr/bin/time -f "%e s, %M KB at the peak of one process" \
+              make -C sim "$TARGET" SV2V=/w/tools-ci/sv2v LIBERTY=/w/tools-ci/nangate45.lib
+          ' 2>&1 | tee result.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; tail -n 12 result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            result.txt
+            build/synth/*.log
+          retention-days: 30
