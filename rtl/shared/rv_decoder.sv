@@ -233,7 +233,10 @@ module rv_decoder
         endcase
         if (instr[26]) d.illegal = 1'b1;
       end
-      7'b0001111: begin  // MISC-MEM: FENCE is a no-op, no other agent sees the memory
+      7'b0001111: begin  // MISC-MEM
+        // Loads take effect in order, and before later stores. So only a FENCE with
+        // earlier writes has something to do. Without successors it is a hint (PAUSE).
+        d.fence_w = funct3 == 3'b000 && (instr[24] || instr[26]) && instr[23:20] != 4'd0;
         d.fence_i = funct3 == 3'b001;
         d.illegal = funct3[2:1] != 2'b00;
       end

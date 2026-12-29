@@ -67,7 +67,7 @@ P_RTL      := $(SHARED_RTL) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo.sv p_ibuf.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_dcache.sv p_agu.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
 # The system around the core
-MEM_RTL    := $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_ucache.sv rv_memsys.sv)
+MEM_RTL    := $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_ucache.sv rv_amo_seq.sv rv_memsys.sv)
 TB_SRC     := $(MEM_RTL) $(ROOT)/rtl/shared/rv_clint.sv \
               $(addprefix $(ROOT)/tb/,rv_mem.sv rv_platform.sv sim_main.cpp)
 
@@ -85,6 +85,7 @@ check: spike selftest cexp ucache l2 testfloat e_core p_core rand bench gpu synt
 
 include $(ROOT)/sim/bench.mk
 include $(ROOT)/sim/gpu.mk
+include $(ROOT)/sim/soc.mk
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
 	@mkdir -p $(BUILD)
@@ -162,9 +163,11 @@ selftest: $(BUILD)/selftest/Vtb_top tests
 	python3 $(ROOT)/tb/selftest/run.py $< $(TESTS_OUT)/rv64ui-p-add
 
 $(BUILD)/e_core_%/Vtb_top: $(E_RTL) $(ROOT)/tb/e_core/tb_top.sv $(TB_SRC)
+	@mkdir -p $(BUILD)
 	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
 
 $(BUILD)/p_core_%/Vtb_top: $(P_RTL) $(ROOT)/tb/p_core/tb_top.sv $(TB_SRC)
+	@mkdir -p $(BUILD)
 	verilator $(VFLAGS) --top-module tb_top $(MEM_$*) --Mdir $(@D) $^
 
 $(CORES): %: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_top tests

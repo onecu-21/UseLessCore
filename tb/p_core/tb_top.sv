@@ -19,6 +19,10 @@ module tb_top #(
   logic d_req_valid, d_req_ready, d_req_we, d_rsp_valid;
   logic [63:0] i_req_addr, w_req_addr, d_req_addr, d_req_wdata, rsp_rdata, mtime;
   logic [7:0] d_req_wstrb;
+  logic d_req_atomic, d_req_track, prb_ready;
+  logic [4:0] d_req_funct5;
+  logic unused;
+  assign unused = &{1'b0, d_req_track, prb_ready};
   logic irq_m_soft, irq_m_timer, irq_m_ext, irq_s_ext, irq_random, intr_taken;
   logic [3:0] intr_cause;
 
@@ -30,15 +34,17 @@ module tb_top #(
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
       .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid,
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
+      .d_req_atomic, .d_req_funct5,
       .rsp_rdata, .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
       .irq_random, .intr_taken, .intr_cause, .tohost_addr, .tohost_valid, .tohost_data
   );
 
   p_core u_core (
-      .clk, .rst_n, .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
+      .clk, .rst_n, .hart_id('0), .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid, .i_rsp_rdata(rsp_rdata),
       .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid, .w_rsp_rdata(rsp_rdata),
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
+      .d_req_atomic, .d_req_funct5, .d_req_track, .prb_valid(1'b0), .prb_ready, .prb_line('0),
       .d_rsp_rdata(rsp_rdata)
   );
   assign intr_taken = u_core.trap && u_core.exc.intr;

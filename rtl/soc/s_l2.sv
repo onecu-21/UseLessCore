@@ -50,7 +50,7 @@ module s_l2
     input  logic [63:0] m_rsp_rdata
 );
   localparam int unsigned BW = $clog2(BANKS);
-  localparam int unsigned AW = $clog2(N);
+  localparam int unsigned AW = N > 1 ? $clog2(N) : 1;
   localparam int unsigned SW = $clog2(SLOTS);
   localparam int unsigned Queue = 32;              // of a bank
   localparam int unsigned TW = $clog2(Queue) + 1;  // answers leave the queue one cycle early

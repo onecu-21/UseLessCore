@@ -11,11 +11,11 @@
 module rv_priv
   import rv_pkg::*;
 #(
-    parameter logic [63:0] HART_ID  = 64'd0,
     parameter logic [25:0] MISA_EXT = 26'h014_112d  // I, M, A, C, F, D, S, U
 ) (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic [63:0] hart_id,
 
     input  logic        csr_valid,
     input  logic [11:0] csr_addr,
@@ -186,7 +186,7 @@ module rv_priv
       CSR_MCYCLE, CSR_CYCLE:     rdata = mcycle;
       CSR_MINSTRET, CSR_INSTRET: rdata = minstret;
       CSR_TIME:          rdata = mtime;
-      CSR_MHARTID:       rdata = HART_ID;
+      CSR_MHARTID:       rdata = hart_id;
       CSR_MVENDORID, CSR_MARCHID, CSR_MIMPID, CSR_MCONFIGPTR: rdata = '0;
       // No debug triggers: the registers exist and always read as zero.
       CSR_TSELECT, CSR_TDATA1, CSR_TDATA2, CSR_TDATA3, CSR_TINFO: rdata = '0;

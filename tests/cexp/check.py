@@ -90,6 +90,8 @@ def meaning(text, pc):
     op = op[2:]
     if op in ("addi", "slli", "srli", "srai", "add"):
         return f"{op} {a[0]},{a[0]},{a[1]}"
+    if op in ("slli64", "srli64", "srai64"):  # shifts by 0, for binutils before 2.45
+        return f"{op[:4]} {a[0]},{a[0]},0x0"
     if op == "addi16sp":
         return f"addi x2,x2,{a[1]}"
     if op == "li":

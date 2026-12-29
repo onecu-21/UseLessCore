@@ -18,6 +18,9 @@ module rv_mem_arb #(
     input  logic [63:0] d_req_addr,
     input  logic [63:0] d_req_wdata,
     input  logic [ 7:0] d_req_wstrb,
+    input  logic        d_req_atomic,  // LR, or with d_req_we an AMO or SC
+    input  logic [ 4:0] d_req_funct5,
+    input  logic        d_req_track,   // the core wants probes for this line
     output logic        d_rsp_valid,
 
     input  logic        w_req_valid,
@@ -31,6 +34,9 @@ module rv_mem_arb #(
     output logic [63:0] m_req_addr,
     output logic [63:0] m_req_wdata,
     output logic [ 7:0] m_req_wstrb,
+    output logic        m_req_atomic,
+    output logic [ 4:0] m_req_funct5,
+    output logic        m_req_track,
     input  logic        m_rsp_valid
 );
   localparam int unsigned PtrW = $clog2(MAX_INFLIGHT);
@@ -53,6 +59,9 @@ module rv_mem_arb #(
   assign m_req_addr  = w_req_valid ? w_req_addr : d_req_valid ? d_req_addr : i_req_addr;
   assign m_req_wdata = d_req_wdata;
   assign m_req_wstrb = d_req_wstrb;
+  assign m_req_atomic = grant == PORT_D && d_req_atomic;
+  assign m_req_funct5 = d_req_funct5;
+  assign m_req_track  = grant == PORT_D && d_req_track;
 
   assign front       = owner[head[PtrW-1:0]];
   assign w_rsp_valid = m_rsp_valid && front == PORT_W;

@@ -87,6 +87,7 @@ module g_core
     logic [63:0] i_data, l0_addr, l0_wdata;
     logic l0_we, l0_idle;
     logic [7:0] l0_wstrb;
+    logic [8:0] l0_nc;
     g_ve #(
         .WARPS(WARPS), .LANES(LANES), .MEM_BASE(MEM_BASE), .MEM_BITS(MEM_BITS)
     ) u_ve (
@@ -110,11 +111,13 @@ module g_core
         .req_addr({32'b0, i_addr}), .req_wdata('0), .req_wstrb('0),
         .rsp_valid(i_rsp), .rsp_rdata(i_data), .rsp_err(i_rsp_err),
         .m_req_valid(il_valid[e]), .m_req_ready(il_ready[e]), .m_req_we(l0_we), .m_req_addr(l0_addr),
-        .m_req_wdata(l0_wdata), .m_req_wstrb(l0_wstrb), .m_rsp_valid(il_rsp[e]), .m_rsp_rdata(il_data)
+        .m_req_wdata(l0_wdata), .m_req_wstrb(l0_wstrb), .m_rsp_valid(il_rsp[e]), .m_rsp_rdata(il_data),
+        .req_atomic(1'b0), .req_funct5('0), .wr_done(l0_nc[8]), .prb_valid(1'b0), .prb_ready(l0_nc[7]), .prb_line('0),
+        .m_req_atomic(l0_nc[6]), .m_req_funct5(l0_nc[5:1]), .m_req_track(l0_nc[0])
     );
     assign il_addr[e] = l0_addr[31:0];
     logic unused;
-    assign unused = &{1'b0, l0_we, l0_idle, l0_addr[63:32], l0_wdata, l0_wstrb};
+    assign unused = &{1'b0, l0_nc, l0_we, l0_idle, l0_addr[63:32], l0_wdata, l0_wstrb};
   end
 
   // If several engines have a fault in the same cycle, the first one counts.
@@ -138,6 +141,7 @@ module g_core
   logic ic_idle, ic_we, ic_err, dc_err, dc_idle, ic_m_valid, ic_m_ready, ic_m_rsp, dc_m_valid, dc_m_ready, dc_m_we, dc_m_rsp;
   logic [63:0] ic_m_addr, ic_m_wdata, dc_m_addr, dc_m_wdata;
   logic [7:0] ic_m_wstrb, dc_m_wstrb;
+  logic [8:0] ic_nc, dc_nc;  // the caches of the GPU are not coherent
   g_arb #(
       .N(ENGINES), .REQ_W(32)
   ) u_iarb (
@@ -152,7 +156,9 @@ module g_core
       .req_addr({32'b0, ia_addr}), .req_wdata('0), .req_wstrb('0),
       .rsp_valid(ia_rsp), .rsp_rdata(il_data), .rsp_err(ic_err),
       .m_req_valid(ic_m_valid), .m_req_ready(ic_m_ready), .m_req_we(ic_we), .m_req_addr(ic_m_addr),
-      .m_req_wdata(ic_m_wdata), .m_req_wstrb(ic_m_wstrb), .m_rsp_valid(ic_m_rsp), .m_rsp_rdata
+      .m_req_wdata(ic_m_wdata), .m_req_wstrb(ic_m_wstrb), .m_rsp_valid(ic_m_rsp), .m_rsp_rdata,
+      .req_atomic(1'b0), .req_funct5('0), .wr_done(ic_nc[8]), .prb_valid(1'b0), .prb_ready(ic_nc[7]), .prb_line('0),
+      .m_req_atomic(ic_nc[6]), .m_req_funct5(ic_nc[5:1]), .m_req_track(ic_nc[0])
   );
   g_arb #(
       .N(ENGINES), .REQ_W($bits(dreq_t))
@@ -168,19 +174,24 @@ module g_core
       .req_addr({32'b0, da_req.addr}), .req_wdata(da_req.wdata), .req_wstrb(da_req.wstrb),
       .rsp_valid(da_rsp), .rsp_rdata(d_line), .rsp_err(dc_err),
       .m_req_valid(dc_m_valid), .m_req_ready(dc_m_ready), .m_req_we(dc_m_we), .m_req_addr(dc_m_addr),
-      .m_req_wdata(dc_m_wdata), .m_req_wstrb(dc_m_wstrb), .m_rsp_valid(dc_m_rsp), .m_rsp_rdata
+      .m_req_wdata(dc_m_wdata), .m_req_wstrb(dc_m_wstrb), .m_rsp_valid(dc_m_rsp), .m_rsp_rdata,
+      .req_atomic(1'b0), .req_funct5('0), .wr_done(dc_nc[8]), .prb_valid(1'b0), .prb_ready(dc_nc[7]), .prb_line('0),
+      .m_req_atomic(dc_nc[6]), .m_req_funct5(dc_nc[5:1]), .m_req_track(dc_nc[0])
   );
   assign idle = e_idle == '1 && dc_idle;
 
   logic w_ready, w_rsp;
+  logic [6:0] arb_nc;
   rv_mem_arb u_arb (
       .clk, .rst_n,
       .i_req_valid(ic_m_valid), .i_req_ready(ic_m_ready), .i_req_addr(ic_m_addr), .i_rsp_valid(ic_m_rsp),
       .d_req_valid(dc_m_valid), .d_req_ready(dc_m_ready), .d_req_we(dc_m_we), .d_req_addr(dc_m_addr),
       .d_req_wdata(dc_m_wdata), .d_req_wstrb(dc_m_wstrb), .d_rsp_valid(dc_m_rsp),
       .w_req_valid(1'b0), .w_req_ready(w_ready), .w_req_addr('0), .w_rsp_valid(w_rsp),
-      .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid
+      .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid,
+      .d_req_atomic(1'b0), .d_req_funct5('0), .d_req_track(1'b0),
+      .m_req_atomic(arb_nc[6]), .m_req_funct5(arb_nc[5:1]), .m_req_track(arb_nc[0])
   );
   logic unused;
-  assign unused = &{1'b0, ia_we, ic_idle, ic_we, ic_err, ic_m_wdata, ic_m_wstrb, dc_err, w_ready, w_rsp};
+  assign unused = &{1'b0, ia_we, ic_idle, ic_we, ic_err, ic_m_wdata, ic_m_wstrb, dc_err, w_ready, w_rsp, ic_nc, dc_nc, arb_nc};
 endmodule

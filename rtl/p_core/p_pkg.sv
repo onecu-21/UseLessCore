@@ -225,6 +225,7 @@ package p_pkg;
     logic        load;    // both are set for SC and AMOs
     logic        store;
     logic        atomic;
+    logic        rl;      // of atomics: after all earlier stores
     logic        fp;      // load to a floating-point register
     logic [4:0]  funct5;  // of atomics
     lq_id_t      lq;   // loads: own entry
@@ -246,6 +247,7 @@ package p_pkg;
     logic        mret;
     logic        sret;
     logic        fence_i;
+    logic        fence_w; // commits when all earlier stores have taken effect
     logic        resync;  // refetch everything after it
   } rob_ent_t;
 
@@ -254,7 +256,7 @@ package p_pkg;
     rob_id_t     rob;
     logic        replay;  // not a trap: run it again, a load was too early
     logic        intr;
-    logic [3:0]  cause;
+    logic [3:0]  cause;   // of a replay: 1 if only a probe is the reason
     logic [63:0] tval;
   } exc_t;
 
