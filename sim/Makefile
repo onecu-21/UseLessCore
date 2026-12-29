@@ -4,6 +4,7 @@
 #   make -C sim selftest    check the Verilator harness against a dummy DUT
 #   make -C sim cexp        check the expansion of every compressed instruction
 #   make -C sim ucache      random accesses to the outer cache alone
+#   make -C sim l2          random accesses of many agents to the shared, banked L2
 #   make -C sim testfloat   check the floating-point units with Berkeley TestFloat
 #   make -C sim e_core      run the E-core's required tests, with Spike comparison
 #   make -C sim p_core      the same for the P-core
@@ -79,8 +80,8 @@ RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest cexp ucache testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core synth_memsys synth_gpu timing_e_core timing_p_core timing_memsys timing_gpu clean
-check: spike selftest cexp ucache testfloat e_core p_core rand bench gpu synth_e_core synth_p_core synth_memsys synth_gpu
+.PHONY: check tests spike selftest cexp ucache l2 testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core synth_memsys synth_gpu timing_e_core timing_p_core timing_memsys timing_gpu clean
+check: spike selftest cexp ucache l2 testfloat e_core p_core rand bench gpu synth_e_core synth_p_core synth_memsys synth_gpu
 
 include $(ROOT)/sim/bench.mk
 include $(ROOT)/sim/gpu.mk
@@ -129,7 +130,7 @@ UC_2 := -GLEVELS=1 -GMEM_LAT=20 -GMEM_STALL=1
 UC_3 := -GLEVELS=2 -GMEM_LAT=5 -GMEM_STALL=1
 UC_4 := -GLEVELS=2 -GMEM_LAT=40
 UC_SEEDS ?= 1 2 3 4 5
-$(BUILD)/ucache_%/Vtb_ucache: $(ROOT)/rtl/shared/rv_ram.sv $(ROOT)/rtl/shared/rv_ucache.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/ucache/tb_ucache.sv
+$(BUILD)/ucache_%/Vtb_ucache: $(ROOT)/rtl/shared/rv_ram.sv $(ROOT)/rtl/shared/rv_amo_alu.sv $(ROOT)/rtl/shared/rv_ucache.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/ucache/tb_ucache.sv
 	@mkdir -p $(BUILD)
 	verilator --binary -j $(JOBS) --timing --assert -Wall -Wno-SYNCASYNCNET -Wno-BLKSEQ -Wno-UNUSEDSIGNAL -O3 -CFLAGS -O2 \
 	  --top-module tb_ucache $(UC_$*) --Mdir $(@D) $^
@@ -137,6 +138,22 @@ $(BUILD)/ucache_%/Vtb_ucache: $(ROOT)/rtl/shared/rv_ram.sv $(ROOT)/rtl/shared/rv
 ucache: $(foreach c,1 2 3 4,$(BUILD)/ucache_$(c)/Vtb_ucache)
 	@for t in $^; do for s in $(UC_SEEDS); do echo "$$t +seed=$$s"; done; done | xargs -P $(JOBS) -L1 timeout 300 > $(BUILD)/ucache.log 2>&1; \
 	  grep -v "^- " $(BUILD)/ucache.log; test $$(grep -c "^PASS" $(BUILD)/ucache.log) = $$((4 * $(words $(UC_SEEDS))))
+
+# The shared L2 of the SoC: near memory, slow memory, and the whole system (six
+# cores, eight others, eight banks). Besides the random test: does everybody get
+# a turn (+fair), and how much do the banks deliver (+speed)?
+L2_fast := -GMEM_LAT=1
+L2_slow := -GMEM_STALL=1
+L2_full := -GCORES=6 -GOTHERS=8 -GBANKS=8 -GSMALL=0
+L2_SEEDS ?= 1 2 3 4
+$(BUILD)/l2_%/Vtb_l2: $(ROOT)/rtl/soc/s_pkg.sv $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv rv_ucache.sv) $(ROOT)/rtl/soc/s_l2.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/l2/tb_l2.sv
+	@mkdir -p $(BUILD)
+	verilator --binary -j $(JOBS) --timing --assert -Wall -Wno-SYNCASYNCNET -Wno-BLKSEQ -Wno-UNUSEDSIGNAL -O3 -CFLAGS -O2 \
+	  --top-module tb_l2 $(L2_$*) --Mdir $(@D) $^
+
+l2: $(foreach c,fast slow full,$(BUILD)/l2_$(c)/Vtb_l2)
+	@for t in $^; do for a in +fair +speed $(L2_SEEDS:%=+seed=%); do echo "$$t $$a"; done; done | xargs -P $(JOBS) -L1 timeout 300 > $(BUILD)/l2.log 2>&1; \
+	  grep -v "^- " $(BUILD)/l2.log; test $$(grep -c "^PASS" $(BUILD)/l2.log) = $$((3 * $(words $(L2_SEEDS)) + 3))
 
 $(BUILD)/selftest/Vtb_top: $(ROOT)/tb/selftest/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
 	verilator $(VFLAGS) --top-module tb_top --Mdir $(BUILD)/selftest $^
@@ -173,7 +190,7 @@ $(CORES:%=rand_irq_%): rand_irq_%: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_t
 $(BUILD)/synth/e_core.v: $(E_RTL)
 $(BUILD)/synth/p_core.v: $(P_RTL)
 $(BUILD)/synth/g_top.v: $(GPU_RTL)
-$(BUILD)/synth/rv_memsys.v: $(ROOT)/rtl/shared/rv_ram.sv $(MEM_RTL)
+$(BUILD)/synth/rv_memsys.v: $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv) $(MEM_RTL)
 $(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys g_top):
 	@mkdir -p $(@D)
 	$(SV2V) $^ > $@.tmp && mv $@.tmp $@

@@ -114,13 +114,18 @@ module rv_memsys #(
   for (genvar l = 0; l < 2; l++) begin : g_level
     localparam int unsigned Sets = l == 0 ? L2_SETS : L3_SETS;
     if (Sets != 0) begin : g_cache
+      // One core only: nobody to keep coherent
+      logic no_probe, unused;
+      logic [39:6] no_line;
+      assign unused = &{1'b0, no_probe, no_line};
       rv_ucache #(
           .SETS(Sets), .WAYS(l == 0 ? L2_WAYS : L3_WAYS), .MSHRS(8), .QUEUE(32),
           .DATA_LAT(l == 0 ? 2 : 6)
       ) u_cache (
           .clk, .rst_n,
           .req_valid(c_valid[l]), .req_ready(c_ready[l]), .req_we(c_we[l]), .req_addr(c_addr[l]),
-          .req_wdata(c_wdata[l]), .req_wstrb(c_wstrb[l]), .rsp_valid(c_rsp[l]), .rsp_rdata(c_rdata[l]),
+          .req_wdata(c_wdata[l]), .req_wstrb(c_wstrb[l]), .req_atomic(1'b0), .req_funct5('0),
+          .req_src('0), .req_track(1'b0), .prb_valid(no_probe), .prb_ready(1'b0), .prb_line(no_line), .rsp_valid(c_rsp[l]), .rsp_rdata(c_rdata[l]),
           .m_req_valid(c_valid[l+1]), .m_req_ready(c_ready[l+1]), .m_req_we(c_we[l+1]),
           .m_req_addr(c_addr[l+1]), .m_req_wdata(c_wdata[l+1]), .m_req_wstrb(c_wstrb[l+1]),
           .m_rsp_valid(c_rsp[l+1]), .m_rsp_rdata(c_rdata[l+1])

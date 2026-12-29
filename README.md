@@ -4,6 +4,7 @@ SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성�
 
 - 설계 계획: [docs/spec_plan.md](docs/spec_plan.md)
 - GPU 설계: [docs/gpu.md](docs/gpu.md), 명령어 집합: [docs/gpu_isa.md](docs/gpu_isa.md), 셰이더 컴파일러: [docs/gpu_compiler.md](docs/gpu_compiler.md)
+- SoC 설계: [docs/soc.md](docs/soc.md)
 - 구현 현황: [docs/status.md](docs/status.md) (`docs/status.json`에서 생성)
 
 ## 받기
@@ -56,6 +57,7 @@ make -C sim spike      # 공식 테스트 246개를 Spike에서 실행
 make -C sim selftest   # Verilator 하네스 자체 검사 (CPU 없음)
 make -C sim cexp       # 압축 명령 전부를 펼쳐서 GNU 어셈블러와 비교
 make -C sim ucache     # L2, L3 캐시에 무작위 접근
+make -C sim l2         # SoC에서 여러 코어가 나눠 쓰는 L2에 무작위 접근
 make -C sim testfloat  # 부동소수점 연산기를 TestFloat와 비교
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
