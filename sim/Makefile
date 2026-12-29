@@ -129,7 +129,7 @@ UC_2 := -GLEVELS=1 -GMEM_LAT=20 -GMEM_STALL=1
 UC_3 := -GLEVELS=2 -GMEM_LAT=5 -GMEM_STALL=1
 UC_4 := -GLEVELS=2 -GMEM_LAT=40
 UC_SEEDS ?= 1 2 3 4 5
-$(BUILD)/ucache_%/Vtb_ucache: $(ROOT)/rtl/shared/rv_ram.sv $(ROOT)/rtl/shared/rv_ucache.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/ucache/tb_ucache.sv
+$(BUILD)/ucache_%/Vtb_ucache: $(ROOT)/rtl/shared/rv_ram.sv $(ROOT)/rtl/shared/rv_amo_alu.sv $(ROOT)/rtl/shared/rv_ucache.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/ucache/tb_ucache.sv
 	@mkdir -p $(BUILD)
 	verilator --binary -j $(JOBS) --timing --assert -Wall -Wno-SYNCASYNCNET -Wno-BLKSEQ -Wno-UNUSEDSIGNAL -O3 -CFLAGS -O2 \
 	  --top-module tb_ucache $(UC_$*) --Mdir $(@D) $^
