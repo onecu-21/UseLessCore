@@ -22,7 +22,7 @@ package p_pkg;
   localparam int unsigned WAIT_DEPTH = 256;  // loads that went too early before, power of two
   localparam int unsigned WAIT_AGE   = 17;   // log2 of the cycles until they are forgotten
   localparam int unsigned CKPTS      = 16;  // unresolved or uncommitted branches
-  localparam int unsigned IQ_INT     = 24;  // each of these queues
+  localparam int unsigned IQ_INT     = 20;  // each of these queues
   localparam int unsigned IQ_MEM     = 32;
   localparam int unsigned IQ_FP      = 16;
   localparam int unsigned BLKQ_DEPTH = 4;   // fetched blocks that are not cut yet

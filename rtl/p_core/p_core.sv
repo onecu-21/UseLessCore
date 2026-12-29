@@ -3,7 +3,7 @@
 //   fetch     p_fetch + instruction cache, into a buffer
 //   decode    p_decode, into the uop queue
 //   dispatch  p_rename; reserves ROB, issue queue and load/store queue entries
-//   issue     p_iq: four integer ports, two for loads, one for stores, two for
+//   issue     p_iq: six integer ports, two for loads, one for stores, two for
 //             floating point
 //   read      physical registers, with bypass from the integer ports
 //   execute   ALUs, branches (ports 0 and 3), CSRs (port 0), multiply and divide
