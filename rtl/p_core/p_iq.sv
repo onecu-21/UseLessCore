@@ -27,7 +27,7 @@ module p_iq
     input  logic                     div_busy,
     input  logic [PORTS-1:0]         hold,          // the port takes nothing; comes late
 
-    output logic                     room,       // space for DW
+    output logic                     room,       // space for DW; entries that become free count one cycle late
     output logic [$clog2(DEPTH+1)-1:0] used,     // number of entries, one cycle late
     input  logic [DW-1:0]            enq_valid,
     input  iq_tag_t [DW-1:0]         enq_tag,
@@ -183,7 +183,6 @@ module p_iq
     new_ = '0;
     for (int k = 0; k < DW; k++) new_ |= enq[k];
   end
-  assign room = upto[DEPTH-1][DW-1];
 
   always_comb begin
     valid_n = valid;
@@ -202,6 +201,17 @@ module p_iq
     for (int i = 0; i < DEPTH; i++) count = count + ($clog2(DEPTH + 1))'(valid[i]);
   end
   always_ff @(posedge clk) used <= count;
+
+  // Worked out one cycle ahead, for dispatch has a lot to do after it.
+  logic [$clog2(DEPTH+1)-1:0] coming;
+  always_comb begin
+    coming = '0;
+    for (int k = 0; k < DW; k++) coming = coming + ($clog2(DEPTH + 1))'(enq_valid[k]);
+  end
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) room <= 1'b1;
+    else room <= {1'b0, count} + {1'b0, coming} <= ($clog2(DEPTH + 1) + 1)'(DEPTH - DW);
+  end
 
   // Entry i comes before entry j, and both are new
   logic [DEPTH-1:0][DEPTH-1:0] new_before;

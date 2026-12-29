@@ -66,8 +66,8 @@ module p_core
   redirect_t flush_to, d_redirect_to;
 
   priv_e prv, data_prv;
-  logic tvm, tw, tsr, irq_valid, wfi_wake;
-  logic [3:0] irq_cause;
+  logic tvm, tw, tsr, irq_now, irq_valid, wfi_wake;
+  logic [3:0] irq_cause_now, irq_cause;
   pmp_t [PMP_ENTRIES-1:0] pmp;
   rob_id_t rob_head, rob_tail, rob_count;
 
@@ -287,6 +287,14 @@ module p_core
 
   // A WFI that already sleeps completes first, so that the interrupt returns
   // to the instruction after it.
+  // One cycle late. What it depends on in the core changes only while a system
+  // instruction runs alone, two cycles before the next one can be dispatched, or
+  // with a flush.
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) irq_valid <= 1'b0;
+    else irq_valid <= irq_now;
+  end
+  always_ff @(posedge clk) irq_cause <= irq_cause_now;
   assign irq_go = irq_valid && !wfi_wait;
   always_comb begin
     for (int i = 0; i < DW; i++) u[i] = uq_data[i].u;
@@ -707,7 +715,11 @@ module p_core
     assign fp_live[f] = fp_valid[f] && !killed(flush, fp_tag[f].rob, rob_head);
   end
   // Only port 0 divides.
-  assign fdiv_busy = fdiv_unit_busy != '0 || (rf_valid[0] && rf_tag[0].div) || (xf_valid[0] && xf_tag[0].div);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) fdiv_busy <= 1'b0;
+    else fdiv_busy <= fdiv_unit_busy != '0 || (if_valid[0] && if_tag[0].div) || (rf_valid[0] && rf_tag[0].div)
+                   || (xf_valid[0] && xf_tag[0].div);
+  end
 
   // --------------------------------------------------------- integer execute
   logic [MP-1:0][63:0] x_alu;
@@ -794,7 +806,11 @@ module p_core
       .res_valid(md_valid), .res_tag(md_tag), .res_data(md_data)
   );
   // Includes a divide that has issued but not reached the unit yet
-  assign div_busy = div_unit_busy || (r_valid[1] && r_tag[1].div) || (x_valid[1] && x_tag[1].div);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) div_busy <= 1'b0;
+    else div_busy <= div_unit_busy || (ii_valid[1] && ii_tag[1].div) || (r_valid[1] && r_tag[1].div)
+                  || (x_valid[1] && x_tag[1].div);
+  end
 
   // The oldest mispredicted branch counts.
   br_t [BPORTS-1:0] br_n;
@@ -1153,7 +1169,7 @@ module p_core
       .fflags_set(c_flags), .fs_dirty(c_fs_dirty), .fs_off, .frm,
       .trap_vector, .mepc, .sepc,
       .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
-      .irq_valid, .irq_cause, .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr,
+      .irq_valid(irq_now), .irq_cause(irq_cause_now), .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr,
       .rvc_en, .pmp
   );
 
