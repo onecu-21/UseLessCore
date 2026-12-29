@@ -2,7 +2,7 @@
 //
 // A checkpoint holds the map right after a branch, so a misprediction is
 // undone in one cycle. Traps restore the committed map instead. The caller
-// renames at most one checkpointed instruction per cycle.
+// renames at most BPORTS checkpointed instructions per cycle.
 module p_rename
   import p_pkg::*;
 (
@@ -28,12 +28,12 @@ module p_rename
     output logic [DW-1:0]    rdy1,
     output logic [DW-1:0]    rdy2,
     output logic [DW-1:0]    rdy3,
-    output ck_id_t           ck,
+    output ck_id_t [DW-1:0]  ck,
 
     input  logic [WAKES-1:0] wake_valid,
     input  preg_t [WAKES-1:0] wake_preg,
-    input  logic             cancel,   // this register is not ready after all
-    input  preg_t            cancel_preg,
+    input  logic [LPORTS-1:0] cancel,  // these registers are not ready after all
+    input  preg_t [LPORTS-1:0] cancel_preg,
 
     input  logic [DW-1:0]    cmt_we,   // committing register writes
     input  areg_t [DW-1:0]   cmt_rd,
@@ -73,13 +73,20 @@ module p_rename
 
   assign we       = valid & rd_we;
   assign ok       = fl_ptr_t'(fl_tail - fl_head) >= fl_ptr_t'(DW)
-                 && ck_id_t'(ck_tail - ck_head) < ck_id_t'(CKPTS);
-  assign ck       = ck_tail;
+                 && ck_id_t'(ck_tail - ck_head) <= ck_id_t'(CKPTS - BPORTS);
 
   // Slots go in order. So a slot may count on all slots before it, and nothing
   // but the new state has to wait for `valid`.
   preg_t [DW-1:0] fresh;             // the next free registers
   logic [DW:0][$clog2(DW+1)-1:0] used;  // of them, before each slot
+  ck_id_t ck_tail_n;
+  always_comb begin
+    ck_tail_n = ck_tail;
+    for (int i = 0; i < DW; i++) begin
+      ck[i]     = ck_tail_n;
+      ck_tail_n = ck_tail_n + ck_id_t'(valid[i] && ckpt[i]);
+    end
+  end
   always_comb begin
     map_t m;
     m    = rat;
@@ -107,7 +114,7 @@ module p_rename
   always_comb begin
     ready_n = ready;
     for (int i = 0; i < WAKES; i++) if (wake_valid[i]) ready_n[wake_preg[i]] = 1'b1;
-    if (cancel) ready_n[cancel_preg] = 1'b0;
+    for (int i = 0; i < LPORTS; i++) if (cancel[i]) ready_n[cancel_preg[i]] = 1'b0;
     for (int i = 0; i < DW; i++) begin
       rdy1[i] = ready_n[ps1[i]];
       rdy2[i] = ready_n[ps2[i]];
@@ -148,7 +155,7 @@ module p_rename
 
   always_ff @(posedge clk) begin
     for (int i = 0; i < DW; i++)
-      if (valid[i] && ckpt[i]) ckpts[ck_tail[CkW-1:0]] <= {rats[i], fl_heads[i], lq_next[i], sq_next[i]};
+      if (valid[i] && ckpt[i]) ckpts[ck[i][CkW-1:0]] <= {rats[i], fl_heads[i], lq_next[i], sq_next[i]};
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -189,7 +196,7 @@ module p_rename
             fl_head <= fl_heads[i];
           end
         end
-        ck_tail <= ck_tail + ck_id_t'((valid & ckpt) != '0);
+        ck_tail <= ck_tail_n;
       end
     end
   end
@@ -199,5 +206,6 @@ module p_rename
 
   assert property (@(posedge clk) disable iff (!rst_n)
                    fl_ptr_t'(fl_tail - fl_head) <= fl_ptr_t'(FREE_DEPTH));
-  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(valid & ckpt));
+  assert property (@(posedge clk) disable iff (!rst_n) $countones(valid & ckpt) <= BPORTS);
+  assert property (@(posedge clk) disable iff (!rst_n) ck_id_t'(ck_tail - ck_head) <= ck_id_t'(CKPTS));
 endmodule

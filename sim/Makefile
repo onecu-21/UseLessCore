@@ -14,7 +14,7 @@
 #   make -C sim bench_levels  the P-core with memory 80 cycles away: without L2
 #                           and L3, with L2, and with both
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
-#   make -C sim synth_p_core  the same for the P-core (about five minutes)
+#   make -C sim synth_p_core  the same for the P-core (about 17 minutes, 5 GB of memory)
 #   make -C sim synth_memsys  the same for L2 and L3
 #   make -C sim check       all of the above
 #   make -C sim timing_e_core timing_p_core timing_memsys  estimate the longest path with a

@@ -1,4 +1,6 @@
-// L1 data cache of the P-core. 64-byte lines, one access per cycle.
+// L1 data cache of the P-core. 64-byte lines; RP reads and one write per cycle.
+// Every read port has its own copy of the RAMs, and the write port one of the
+// tags, so accesses never compete for a bank.
 //
 // A read is answered in the cycle after it was accepted, always: with the data,
 // or with a miss. The load queue then sends the read again when `fill` names
@@ -19,25 +21,29 @@ module p_dcache #(
     parameter int unsigned MSHRS    = 4,   // power of two
     parameter int unsigned WB_DEPTH = 4,   // write buffer entries, power of two
     parameter int unsigned OUT_MAX  = 32,  // outstanding memory requests, power of two
+    localparam int unsigned RP      = p_pkg::LPORTS,
     localparam int unsigned IdW     = $clog2(MSHRS + 1)
 ) (
     input  logic        clk,
     input  logic        rst_n,
     output logic        wr_idle,   // every accepted write has reached memory
 
-    input  logic        req_valid,
-    output logic        req_ready,
-    input  logic        req_we,
-    input  logic        req_unc,   // uncached read, for device registers
-    input  logic [63:0] req_addr,  // 8-byte aligned
-    input  logic [63:0] req_wdata,
-    input  logic [ 7:0] req_wstrb,
-    input  logic        rsp_kill,  // the read of the cycle before must not fetch its line
-    output logic        rsp_hit,   // for the read of the cycle before
-    output logic [63:0] rsp_rdata,
-    output logic        rsp_wait,  // after a miss: wait for `rsp_id`, or try again at once
-    output logic [IdW-1:0] rsp_id,
+    input  logic [RP-1:0]       rd_valid,
+    output logic [RP-1:0]       rd_ready,
+    input  logic                rd_unc,    // uncached read, for device registers; last port only
+    input  logic [RP-1:0][63:3] rd_addr,
+    input  logic [RP-1:0]       rsp_kill,  // the read of the cycle before must not fetch its line
+    output logic [RP-1:0]       rsp_hit,   // for the read of the cycle before
+    output logic [RP-1:0][63:0] rsp_rdata,
+    output logic [RP-1:0]       rsp_wait,  // after a miss: wait for `rsp_id`, or try again at once
+    output logic [RP-1:0][IdW-1:0] rsp_id,
     output logic [MSHRS:0] fill,   // these are there for a read in the next cycle
+
+    input  logic        wr_valid,
+    output logic        wr_ready,
+    input  logic [63:3] wr_addr,
+    input  logic [63:0] wr_data,
+    input  logic [ 7:0] wr_strb,
 
     output logic        m_req_valid,
     input  logic        m_req_ready,
@@ -58,25 +64,30 @@ module p_dcache #(
   typedef enum logic [1:0] {WRITE, LINE, WORD} kind_e;
 
   // ------------------------------------------------------------ compare stage
-  // Only a write can stay here for more than one cycle.
-  logic s1_valid, s1_we, s1_unc, s1_hold, accept, hit;
-  logic [63:3] s1_addr;
-  logic [63:0] s1_wdata;
-  logic [7:0] s1_wstrb;
-  logic [SetW-1:0] s1_set;
+  // Reads leave after one cycle. A write may have to stay.
+  logic [RP-1:0] s1_valid, hit, miss;
+  logic s1_unc;
+  logic [RP-1:0][63:3] s1_addr;
+  logic w1_valid, w1_hold;
+  logic [63:3] w1_addr;
+  logic [63:0] w1_data;
+  logic [7:0] w1_strb;
 
   logic [WAYS-1:0] line_valid[SETS];
-  logic [WAYS-1:0] hit_way, victim, busy_way, fill_we;
-  logic [WAYS-1:0][TagW-1:0] tag_q;
-  logic [WAYS-1:0][63:0] data_q;
+  logic [RP-1:0][WAYS-1:0] hit_way;
+  logic [WAYS-1:0] w1_hit, victim, busy_way, fill_we;
+  logic [RP-1:0][WAYS-1:0][TagW-1:0] tag_q;
+  logic [WAYS-1:0][TagW-1:0] w1_tag;
+  logic [RP-1:0][WAYS-1:0][63:0] data_q;
   logic [WayW-1:0] rr;
 
   // Lines being fetched, in a ring: allocated, requested and received in order
-  logic [MSHRS-1:0] ms_valid, ms_match;
+  logic [MSHRS-1:0] ms_valid, w1_match;
+  logic [RP-1:0][MSHRS-1:0] ms_match;
   logic [63:6] ms_line[MSHRS];
   logic [WAYS-1:0] ms_way[MSHRS];
   logic [MsW:0] alloc_ptr, send_ptr, recv_ptr;
-  logic [MsW-1:0] alloc_i, send_i, recv_i, match_i, fin_i;
+  logic [MsW-1:0] alloc_i, send_i, recv_i, fin_i;
   logic [2:0] sent, got;
   logic alloc, last_beat, fin;  // fin: one cycle after the last word
 
@@ -93,75 +104,105 @@ module p_dcache #(
   logic [OutW:0] out_head, out_tail;
   logic out_full, m_fire, line_rsp, word_rsp;
 
-  assign s1_set   = s1_addr[6+:SetW];
   assign alloc_i  = alloc_ptr[MsW-1:0];
   assign send_i   = send_ptr[MsW-1:0];
   assign recv_i   = recv_ptr[MsW-1:0];
   assign wb_count = wb_tail - wb_head;
 
   // A write waits while its line is on the way, or the RAM is in use by a fill.
-  assign s1_hold  = s1_valid && s1_we && (ms_match != '0 || (hit_way & fill_we) != '0);
-  assign wb_push  = s1_valid && s1_we && !s1_hold;
-  assign wr_idle  = wb_count == '0 && !(s1_valid && s1_we);
+  assign w1_hold  = w1_valid && (w1_match != '0 || (w1_hit & fill_we) != '0);
+  assign wb_push  = w1_valid && !w1_hold;
+  assign wr_idle  = wb_count == '0 && !w1_valid;
+  assign wr_ready = !w1_hold && wb_count + (WbW + 1)'(w1_valid) < (WbW + 1)'(WB_DEPTH);
 
   // A read right behind a write to the same word waits for the RAM update. The
   // offset in the page decides, because the rest of the address comes late.
-  assign req_ready = !s1_hold && !(s1_valid && s1_we && !req_we && s1_addr[11:3] == req_addr[11:3])
-                  && !(req_we && wb_count + (WbW + 1)'(s1_valid && s1_we) >= (WbW + 1)'(WB_DEPTH));
-  assign accept    = req_valid && req_ready;
+  always_comb
+    for (int p = 0; p < RP; p++) rd_ready[p] = !(w1_valid && w1_addr[11:3] == rd_addr[p][11:3]);
 
   // --------------------------------------------------------------------- RAMs
-  logic [63:3] ram_raddr;
-  logic ram_re;
-  assign ram_re    = accept || s1_hold;
-  assign ram_raddr = s1_hold ? s1_addr : req_addr[63:3];
-  assign fill_we   = line_rsp ? ms_way[recv_i] : '0;
+  logic [SetW-1:0] w1_rset;
+  logic [WAYS-1:0] tag_we;
+  assign fill_we  = line_rsp ? ms_way[recv_i] : '0;
+  assign tag_we   = last_beat ? fill_we : '0;
+  assign w1_rset  = w1_hold ? w1_addr[6+:SetW] : wr_addr[6+:SetW];
 
   rv_ram #(
       .DEPTH(SETS), .WIDTH(WAYS * TagW), .WE_W(WAYS)
-  ) u_tag (
-      .clk, .re(ram_re), .raddr(ram_raddr[6+:SetW]), .rdata(tag_q),
-      .we(last_beat ? fill_we : '0), .waddr(ms_line[recv_i][6+:SetW]),
-      .wdata({WAYS{ms_line[recv_i][63-:TagW]}})
+  ) u_wtag (
+      .clk, .re(wr_valid || w1_hold), .raddr(w1_rset), .rdata(w1_tag),
+      .we(tag_we), .waddr(ms_line[recv_i][6+:SetW]), .wdata({WAYS{ms_line[recv_i][63-:TagW]}})
   );
-  for (genvar w = 0; w < WAYS; w++) begin : g_way
-    logic [7:0] we;
-    assign we = fill_we[w] ? 8'hff : (wb_push && hit_way[w] ? s1_wstrb : 8'h00);
+  for (genvar w = 0; w < WAYS; w++) begin : g_whit
+    assign w1_hit[w] = line_valid[w1_addr[6+:SetW]][w] && w1_tag[w] == w1_addr[63-:TagW];
+  end
+  for (genvar p = 0; p < RP; p++) begin : g_port
     rv_ram #(
-        .DEPTH(SETS * 8), .WIDTH(64), .WE_W(8)
-    ) u_data (
-        .clk, .re(ram_re), .raddr(ram_raddr[3+:SetW+3]), .rdata(data_q[w]), .we,
-        .waddr(fill_we[w] ? {ms_line[recv_i][6+:SetW], got} : s1_addr[3+:SetW+3]),
-        .wdata(fill_we[w] ? m_rsp_rdata : s1_wdata)
+        .DEPTH(SETS), .WIDTH(WAYS * TagW), .WE_W(WAYS)
+    ) u_tag (
+        .clk, .re(rd_valid[p]), .raddr(rd_addr[p][6+:SetW]), .rdata(tag_q[p]),
+        .we(tag_we), .waddr(ms_line[recv_i][6+:SetW]), .wdata({WAYS{ms_line[recv_i][63-:TagW]}})
     );
-    assign hit_way[w] = line_valid[s1_set][w] && tag_q[w] == s1_addr[63-:TagW];
+    for (genvar w = 0; w < WAYS; w++) begin : g_way
+      logic [7:0] we;
+      assign we = fill_we[w] ? 8'hff : (wb_push && w1_hit[w] ? w1_strb : 8'h00);
+      rv_ram #(
+          .DEPTH(SETS * 8), .WIDTH(64), .WE_W(8)
+      ) u_data (
+          .clk, .re(rd_valid[p]), .raddr(rd_addr[p][3+:SetW+3]), .rdata(data_q[p][w]), .we,
+          .waddr(fill_we[w] ? {ms_line[recv_i][6+:SetW], got} : w1_addr[3+:SetW+3]),
+          .wdata(fill_we[w] ? m_rsp_rdata : w1_data)
+      );
+      assign hit_way[p][w] = line_valid[s1_addr[p][6+:SetW]][w] && tag_q[p][w] == s1_addr[p][63-:TagW];
+    end
   end
 
   // ------------------------------------------------------------------ answers
-  assign hit = s1_unc ? unc_done : hit_way != '0;
+  logic [RP-1:0] unc;  // the port has an uncached read
+  assign unc = {s1_unc, {(RP - 1){1'b0}}};
   always_comb begin
-    rsp_rdata = '0;
-    for (int w = 0; w < WAYS; w++) if (hit_way[w]) rsp_rdata |= data_q[w];
-    if (s1_unc) rsp_rdata = unc_data;
-  end
-  assign rsp_hit = s1_valid && !s1_we && hit;
-
-  always_comb begin
-    match_i = '0;
-    for (int i = 0; i < MSHRS; i++) begin
-      ms_match[i] = ms_valid[i] && ms_line[i] == s1_addr[63:6];
-      if (ms_match[i]) match_i = MsW'(i);
+    for (int p = 0; p < RP; p++) begin
+      hit[p]       = unc[p] ? unc_done : hit_way[p] != '0;
+      rsp_rdata[p] = '0;
+      for (int w = 0; w < WAYS; w++) if (hit_way[p][w]) rsp_rdata[p] |= data_q[p][w];
+      if (unc[p]) rsp_rdata[p] = unc_data;
     end
   end
-  assign alloc     = s1_valid && !s1_we && !s1_unc && !rsp_kill && !hit && ms_match == '0 && !ms_valid[alloc_i];
-  assign unc_start = s1_valid && !s1_we && s1_unc && !unc_done;
-  // If there is no room for another line, wait for the next one that arrives.
+  assign rsp_hit = s1_valid & hit;
+
   always_comb begin
-    if (s1_unc) rsp_id = IdW'(MSHRS);
-    else if (ms_match != '0) rsp_id = IdW'(match_i);
-    else if (alloc) rsp_id = IdW'(alloc_i);
-    else rsp_id = IdW'(recv_i);
-    rsp_wait = s1_unc || !(fin && ms_match[fin_i]);
+    for (int i = 0; i < MSHRS; i++) begin
+      w1_match[i] = ms_valid[i] && ms_line[i] == w1_addr[63:6];
+      for (int p = 0; p < RP; p++) ms_match[p][i] = ms_valid[i] && ms_line[i] == s1_addr[p][63:6];
+    end
+  end
+
+  // One read per cycle can start to fetch a line. `rsp_kill` comes too late to
+  // choose another one.
+  logic [$clog2(RP)-1:0] ap;
+  always_comb begin
+    ap = '0;
+    for (int p = 0; p < RP; p++) begin
+      miss[p] = s1_valid[p] && !unc[p] && !hit[p] && ms_match[p] == '0;
+      if (miss[p]) ap = ($clog2(RP))'(p);
+    end
+  end
+  assign alloc     = miss[ap] && !rsp_kill[ap] && !ms_valid[alloc_i];
+  assign unc_start = s1_valid[RP-1] && s1_unc && !unc_done;
+  always_comb begin
+    for (int p = 0; p < RP; p++) begin
+      rsp_wait[p] = 1'b1;
+      if (unc[p]) rsp_id[p] = IdW'(MSHRS);
+      else if (ms_match[p] != '0) begin
+        rsp_id[p] = '0;
+        for (int i = 0; i < MSHRS; i++) if (ms_match[p][i]) rsp_id[p] = IdW'(i);
+        rsp_wait[p] = !(fin && ms_match[p][fin_i]);
+      end else if (ms_valid[alloc_i]) rsp_id[p] = IdW'(recv_i);  // no room: wait for the next line
+      else begin
+        rsp_id[p]   = IdW'(alloc_i);
+        rsp_wait[p] = ap == ($clog2(RP))'(p) || (!rsp_kill[ap] && s1_addr[p][63:6] == s1_addr[ap][63:6]);
+      end
+    end
   end
   always_comb begin
     fill = '0;
@@ -175,14 +216,14 @@ module p_dcache #(
   always_comb begin
     busy_way = '0;
     for (int i = 0; i < MSHRS; i++)
-      if (ms_valid[i] && ms_line[i][6+:SetW] == s1_set) busy_way |= ms_way[i];
+      if (ms_valid[i] && ms_line[i][6+:SetW] == s1_addr[ap][6+:SetW]) busy_way |= ms_way[i];
     victim = '0;
     for (int o = WAYS - 1; o >= 0; o--) begin
       vw = rr + WayW'(o);
       if (!busy_way[vw]) victim = WAYS'(1) << vw;
     end
     for (int w = WAYS - 1; w >= 0; w--)
-      if (!line_valid[s1_set][w] && !busy_way[w]) victim = WAYS'(1) << w;
+      if (!line_valid[s1_addr[ap][6+:SetW]][w] && !busy_way[w]) victim = WAYS'(1) << w;
   end
 
   // -------------------------------------------------------------- memory port
@@ -214,25 +255,26 @@ module p_dcache #(
   always_ff @(posedge clk) begin
     if (m_fire) out[out_tail[OutW-1:0]] <= m_kind;
     if (word_rsp) unc_data <= m_rsp_rdata;
-    if (unc_start) unc_addr <= s1_addr;
-    if (wb_push) wb[wb_tail[WbW-1:0]] <= {s1_addr, s1_wdata, s1_wstrb};
+    if (unc_start) unc_addr <= s1_addr[RP-1];
+    if (wb_push) wb[wb_tail[WbW-1:0]] <= {w1_addr, w1_data, w1_strb};
     if (alloc) begin
-      ms_line[alloc_i] <= s1_addr[63:6];
+      ms_line[alloc_i] <= s1_addr[ap][63:6];
       ms_way[alloc_i]  <= victim;
     end
-    if (!s1_hold) begin  // not `accept`, which comes late
-      s1_we    <= req_we;
-      s1_unc   <= req_unc && !req_we;
-      s1_addr  <= req_addr[63:3];
-      s1_wdata <= req_wdata;
-      s1_wstrb <= req_wstrb;
+    s1_unc  <= rd_unc;
+    s1_addr <= rd_addr;
+    if (!w1_hold) begin
+      w1_addr <= wr_addr;
+      w1_data <= wr_data;
+      w1_strb <= wr_strb;
     end
     fin_i <= recv_i;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      s1_valid  <= 1'b0;
+      s1_valid  <= '0;
+      w1_valid  <= 1'b0;
       ms_valid  <= '0;
       alloc_ptr <= '0;
       send_ptr  <= '0;
@@ -249,7 +291,8 @@ module p_dcache #(
       out_tail  <= '0;
       for (int s = 0; s < SETS; s++) line_valid[s] <= '0;
     end else begin
-      s1_valid <= accept || s1_hold;
+      s1_valid <= rd_valid & rd_ready;
+      w1_valid <= (wr_valid && wr_ready) || w1_hold;
       wb_tail  <= wb_tail + (WbW + 1)'(wb_push);
       wb_head  <= wb_head + (WbW + 1)'(wb_pop);
       out_tail <= out_tail + (OutW + 1)'(m_fire);
@@ -271,21 +314,21 @@ module p_dcache #(
         ms_valid[alloc_i] <= 1'b1;
         alloc_ptr         <= alloc_ptr + 1'b1;
         rr                <= rr + 1'b1;
-        for (int w = 0; w < WAYS; w++) if (victim[w]) line_valid[s1_set][w] <= 1'b0;
+        for (int w = 0; w < WAYS; w++) if (victim[w]) line_valid[s1_addr[ap][6+:SetW]][w] <= 1'b0;
       end
 
       if (unc_start) unc_want <= 1'b1;
       else if (m_fire && m_kind == WORD) unc_want <= 1'b0;
       if (word_rsp) unc_done <= 1'b1;
-      else if (rsp_hit && s1_unc) unc_done <= 1'b0;
+      else if (rsp_hit[RP-1] && s1_unc) unc_done <= 1'b0;
     end
   end
 
-  logic unused;
-  assign unused = &{1'b0, req_addr[2:0], ram_raddr};
-
-  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(hit_way) || !s1_valid);
-  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(ms_match) || !s1_valid);
+  for (genvar p = 0; p < RP; p++) begin : g_check
+    assert property (@(posedge clk) disable iff (!rst_n) $onehot0(hit_way[p]) || !s1_valid[p]);
+    assert property (@(posedge clk) disable iff (!rst_n) $onehot0(ms_match[p]) || !s1_valid[p]);
+  end
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(w1_hit) || !w1_valid);
   assert property (@(posedge clk) disable iff (!rst_n) alloc |-> $onehot(victim));
   assert property (@(posedge clk) disable iff (!rst_n) m_rsp_valid |-> out_head != out_tail);
   assert property (@(posedge clk) disable iff (!rst_n) wb_count <= (WbW + 1)'(WB_DEPTH));

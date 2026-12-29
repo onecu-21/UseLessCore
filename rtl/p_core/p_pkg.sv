@@ -7,17 +7,20 @@ package p_pkg;
 
   localparam int unsigned DW         = 4;   // instructions decoded, renamed and committed per cycle
   localparam int unsigned FETCH_W    = 8;   // parcels (2 bytes) in a fetched block, 4 or 8
-  localparam int unsigned IPORTS     = 3;   // integer issue ports
-  localparam int unsigned WAKES      = IPORTS + 2;  // and loads, floating point
-  localparam int unsigned ROB_DEPTH  = 64;
+  localparam int unsigned IPORTS     = 4;   // integer issue ports: two queues with two each
+  localparam int unsigned BPORTS     = 2;   // of these, for branches: ports 0 and 3
+  localparam int unsigned FPORTS     = 1;   // floating-point issue ports
+  localparam int unsigned LPORTS     = 2;   // loads per cycle; one more port takes stores
+  localparam int unsigned WAKES      = IPORTS + LPORTS + FPORTS;
+  localparam int unsigned ROB_DEPTH  = 128;
   localparam int unsigned AREGS      = 64;  // x0 to x31, then f0 to f31
-  localparam int unsigned PREGS      = 128;
+  localparam int unsigned PREGS      = 192;
   localparam int unsigned FREE_DEPTH = PREGS - AREGS;  // power of two
-  localparam int unsigned LQ_DEPTH   = 16;
-  localparam int unsigned SQ_DEPTH   = 16;
+  localparam int unsigned LQ_DEPTH   = 32;
+  localparam int unsigned SQ_DEPTH   = 32;
   localparam int unsigned CKPTS      = 16;  // unresolved or uncommitted branches
-  localparam int unsigned IQ_INT     = 24;
-  localparam int unsigned IQ_MEM     = 16;
+  localparam int unsigned IQ_INT     = 24;  // each of the two
+  localparam int unsigned IQ_MEM     = 24;
   localparam int unsigned IQ_FP      = 16;
   localparam int unsigned BLKQ_DEPTH = 4;   // fetched blocks that are not cut yet
   localparam int unsigned IBUF_DEPTH = 32;
@@ -167,7 +170,7 @@ package p_pkg;
     logic    rdy3;
     preg_t   pdst;
     logic    rd_we;
-    logic    port0_only;
+    logic    branch;  // only on ports for branches, or a CSR instruction, which runs alone
     logic    late;  // multiply or divide: port 1 only, result not after one cycle; or a plain store
     logic    div;   // needs the divider of its unit
   } iq_tag_t;

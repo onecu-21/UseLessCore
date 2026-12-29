@@ -34,6 +34,7 @@
     {"id": "P14", "core": "P-core", "what": "분기 방향 예측 표 5개", "state": "done"},
     {"id": "P15", "core": "P-core", "what": "로드와 스토어 주소를 같은 클록에", "state": "done"},
     {"id": "P16", "core": "P-core", "what": "로드 지연 3클록", "state": "done"},
-    {"id": "P17", "core": "공유", "what": "L2 512 KB와 L3 2 MB", "state": "done"}
+    {"id": "P17", "core": "공유", "what": "L2 512 KB와 L3 2 MB", "state": "done"},
+    {"id": "P18", "core": "P-core", "what": "로드 2개, ALU 4개, 분기 2개, ROB 128", "state": "done"}
   ]
 }

@@ -201,6 +201,7 @@ dir-p-traps
 dir-p-fencei_pending
 dir-p-muldiv
 dir-p-atomics
+dir-p-branches
 dir-p-dcache
 dir-p-pmp
 dir-p-sv39

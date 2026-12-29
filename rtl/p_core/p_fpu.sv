@@ -7,7 +7,9 @@
 module p_fpu
   import rv_fp_pkg::fflags_t;
   import p_pkg::*;
-(
+#(
+    parameter bit DIV = 1'b1  // divides and takes square roots
+) (
     input  logic        clk,
     input  logic        rst_n,
     input  flush_t      flush,
@@ -67,12 +69,20 @@ module p_fpu
   rv_fpu u_fpu (
       .clk, .hold(1'b0), .prod_in('0), .need_prod, .man_a, .man_b, .instr(op.instr), .rm(op.rm), .a, .b, .c, .result(pipe_data), .flags(pipe_flags)
   );
-  rv_fdiv u_fdiv (
-      .clk, .rst_n, .start(div_start), .kill(killed(flush, div_tag.rob, rob_head)),
-      .is_sqrt(op.instr[30]), .d(op.instr[25]), .rm(op.rm), .a, .b,
-      .busy(div_busy), .done(div_done), .take(v[5] && is_div[5]),
-      .result(div_data), .flags(div_flags)
-  );
+  if (DIV) begin : g_div
+    rv_fdiv u_fdiv (
+        .clk, .rst_n, .start(div_start), .kill(killed(flush, div_tag.rob, rob_head)),
+        .is_sqrt(op.instr[30]), .d(op.instr[25]), .rm(op.rm), .a, .b,
+        .busy(div_busy), .done(div_done), .take(v[5] && is_div[5]),
+        .result(div_data), .flags(div_flags)
+    );
+  end else begin : g_no_div
+    assign div_busy  = 1'b0;
+    assign div_done  = 1'b0;
+    assign div_data  = '0;
+    assign div_flags = '0;
+    assert property (@(posedge clk) disable iff (!rst_n) !div_start);
+  end
 
   assign res_valid = v[5];
   assign res_tag   = t[5];
