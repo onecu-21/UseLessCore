@@ -86,15 +86,15 @@ class Hart:
         reg = r.choice(LOADED)
         self.emit(f"lr.{s}{r.choice(('', '.aq', '.aqrl'))} {reg}, {at}")
         for _ in range(r.choice((0, 0, 1, 3))):
-            r.choice((self.nops, self.wrong_path, self.load, self.plain_store))()
+            r.choice((self.nops, self.wrong_path, lambda: self.wrong_path("lw", "(t1)"), self.load, self.plain_store))()
             # They change neither t1, the address, nor t2.
         self.emit(f"sc.{s}{r.choice(('', '.rl', '.aqrl'))} {r.choice(LOADED)}, t2, {at}")
 
-    def wrong_path(self):
+    def wrong_path(self, op="ld", at=None):
         """A load that is often started and then not wanted."""
         name = self.label()
         self.emit(f"andi t0, {self.last}, {self.rnd.choice((1, 64, 256))}", f"beqz t0, {name}f",
-                  f"ld {self.rnd.choice(LOADED)}, {self.rnd.choice(self.words)}(s0)")
+                  f"{op} {self.rnd.choice(LOADED)}, {at or str(self.rnd.choice(self.words)) + '(s0)'}")
         self.out.append(f"{name}:")
 
     def plain_store(self):
@@ -197,6 +197,8 @@ def program(seed, harts):
             ops = {"load": 10, "store": 1, "fence": 1, "nops": 1}
         elif rnd.random() < 0.2:
             ops = {"load": 1, "store": 1, "pair": 10, "nops": 2}
+        elif rnd.random() < 0.2:
+            ops = {"load": 1, "store": 1, "lrsc": 10, "private": 1}
         if duels:
             ops = {"meet": 8, "load": 1, "store": 1}
         hart = Hart(rnd, words, duel, {"ops": ops, "slow": rnd.choice((0, 0.1, 0.3))})

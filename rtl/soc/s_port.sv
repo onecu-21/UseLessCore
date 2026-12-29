@@ -85,6 +85,8 @@ module s_port
     end
   end
 
-  assert property (@(posedge clk) disable iff (!rst_n) !(m_rsp_valid && p_rsp_valid));
+  // Every answer comes from the side where the open requests are.
+  assert property (@(posedge clk) disable iff (!rst_n) m_rsp_valid |-> !side);
+  assert property (@(posedge clk) disable iff (!rst_n) p_rsp_valid |-> side);
   assert property (@(posedge clk) disable iff (!rst_n) a_valid |-> a_addr[63:ADDR_W] == '0 && a_addr[2:0] == '0);
 endmodule

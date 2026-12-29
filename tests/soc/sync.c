@@ -295,6 +295,20 @@ void irq(uint64_t cause, uint64_t pc) {
   }
   calls[hart]++;
 }
+// Registers of a device between accesses to memory, without fences
+static LINE vu64 spare[HARTS][32];
+static void devices(int hart, uint32_t *seed) {
+  vu64 *timer = (vu64 *)(CLINT + 0x4000) + hart;
+  for (int i = 0; i < 20; i++) {
+    uint64_t v = (uint64_t)rnd(seed) << 32 | ~0xffffull;
+    for (int k = 0; k < 32; k += 8) spare[hart][k] = v + k;
+    *timer = v;
+    uint64_t a = spare[(hart + 1) % HARTS][i & 31], got = *timer;
+    spare[hart][1] = got + (a & 0);
+    if (got != v || spare[hart][1] != v || spare[hart][24] != v + 24) fail("device", got, v);
+  }
+  *timer = -1;
+}
 // Each hart wakes the next one, with a message in memory.
 static LINE vu64 mail[HARTS];
 static void interrupts(int hart) {
@@ -351,7 +365,7 @@ int main(int hart) {
   many(hart), t[4] = cycle();
   sharing(hart, &seed), t[5] = cycle();
   progress(hart), t[6] = cycle();
-  interrupts(hart), t[7] = cycle();
+  devices(hart, &seed), interrupts(hart), t[7] = cycle();
   new_code(hart), t[8] = cycle();
   if (hart == 0) {
     static const char *const name[] = {"counters", "locks", "rings", "queue", "sharing", "progress", "interrupts", "new code"};
