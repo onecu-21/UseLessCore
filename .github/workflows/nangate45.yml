@@ -1,0 +1,68 @@
+# One ALU of the P-core in Nangate45 cells, to compare its layout with SKY130.
+name: nangate45
+
+on:
+  push:
+    branches: [nangate45-wip]
+    paths: ['tools/sky130/**', '.github/workflows/nangate45.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  nangate45:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [alu]
+    env:
+      SV2V_URL: https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
+      SV2V_SHA: 552799a1d76cd177b9b4cc63a3e77823a3d2a6eb4ec006569288abeff28e1ff8
+      IMAGE: openroad/orfs@sha256:791e36b8576517089889c8c9d367695a842185118c16bce7991c78bdec062766
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Swap space and tools
+        run: |
+          sudo fallocate -l 14G /swap-synth && sudo chmod 600 /swap-synth
+          sudo mkswap /swap-synth && sudo swapon /swap-synth
+          mkdir -p tools-ci build/sky build/synth
+          curl -sSfL --retry 5 -o sv2v.zip "$SV2V_URL"
+          echo "$SV2V_SHA  sv2v.zip" | sha256sum -c
+          unzip -qj sv2v.zip sv2v-Linux/sv2v -d tools-ci && chmod +x tools-ci/sv2v
+          docker pull -q "$IMAGE"
+          docker run --rm --entrypoint cat "$IMAGE" /OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib > build/sky/full.lib
+          # Without the cells that are only for power gating and probing
+          awk '/^ *cell *\(/{skip=/lpflow|probe/} !skip{print} skip{n+=gsub(/{/,"{")-gsub(/}/,"}"); if(n==0)skip=0}' build/sky/full.lib > build/sky/sky130.lib
+          grep -c '^ *cell *(' build/sky/full.lib build/sky/sky130.lib
+          make -C sim "$PWD/build/synth/p_core.v" SV2V="$PWD/tools-ci/sv2v"; cp build/synth/p_core.v build/sky/
+          ls -la build/synth build/sky
+      - name: A block, to the layout
+        if: matrix.target == 'iq' || matrix.target == 'alu'
+        run: |
+          f=$(make -C sim -pn 2>/dev/null | sed -n 's/^P_RTL := //p' | head -1)
+          tools-ci/sv2v --top=sky_$TARGET $(cd sim; for x in $f; do realpath "$x"; done) tools/sky130/$TARGET.sv > build/sky/$TARGET.v
+          wc build/sky/$TARGET.v; chmod -R a+rwX .
+          docker run --rm --user 0 -e TARGET -v "$PWD:/w" --entrypoint bash "$IMAGE" -c '
+            cd /OpenROAD-flow-scripts && source ./env.sh; cd flow
+            make DESIGN_CONFIG=/w/tools/sky130/${TARGET}45.mk; r=$?
+            mkdir -p /w/build/sky/$TARGET;
+            for d in results reports logs; do mkdir -p /w/build/sky/$TARGET/$d; cp -r $d/nangate45/sky_$TARGET/base/. /w/build/sky/$TARGET/$d/; done
+            chmod -R a+rwX /w/build; exit $r' 2>&1 | tee build/sky/$TARGET.log | tail -60
+          exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: nangate45-${{ matrix.target }}
+          path: |
+            build/sky/*.log
+            build/sky/*.txt
+            build/sky/*.gz
+            build/sky/alu
+            build/sky/iq
+          retention-days: 30
