@@ -1,0 +1,13 @@
+# A block in Nangate45 cells, with its hierarchy, so that every cell keeps the
+# name of its block. The RAMs are left out; in a chip they are macros.
+blackbox *rv_ram*
+synth -run begin:abc
+dfflibmap -liberty build/sky/ng45.lib
+abc -liberty build/sky/ng45.lib -D 2500
+setundef -zero
+hilomap -hicell LOGIC1_X1 Z -locell LOGIC0_X1 Z
+tee -o build/sky/rams.txt select -list t:*rv_ram*
+tee -o build/sky/stat.txt stat -liberty build/sky/ng45.lib
+delete t:*rv_ram*
+splitnets
+opt_clean -purge

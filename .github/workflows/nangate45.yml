@@ -1,4 +1,5 @@
-# One ALU of the P-core in Nangate45 cells, to compare its layout with SKY130.
+# The P-core in Nangate45 cells: one ALU to its layout, the whole core placed,
+# without its RAMs.
 name: nangate45
 
 on:
@@ -17,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [alu]
+        target: [core]
     env:
       SV2V_URL: https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
       SV2V_SHA: 552799a1d76cd177b9b4cc63a3e77823a3d2a6eb4ec006569288abeff28e1ff8
@@ -54,6 +55,24 @@ jobs:
             mkdir -p /w/build/sky/$TARGET;
             for d in results reports logs; do mkdir -p /w/build/sky/$TARGET/$d; cp -r $d/nangate45/sky_$TARGET/base/. /w/build/sky/$TARGET/$d/; done
             chmod -R a+rwX /w/build; exit $r' 2>&1 | tee build/sky/$TARGET.log | tail -60
+          exit ${PIPESTATUS[0]}
+      - name: Whole core, placed
+        if: matrix.target == 'core'
+        run: |
+          f=$(make -C sim -pn 2>/dev/null | sed -n 's/^P_RTL := //p' | head -1)
+          tools-ci/sv2v --top=sky_alu $(cd sim; for x in $f; do realpath "$x"; done) tools/sky130/alu.sv > build/sky/sky_alu.v
+          chmod -R a+rwX .
+          docker run --rm --user 0 -v "$PWD:/w" --entrypoint bash "$IMAGE" -c '
+            cd /OpenROAD-flow-scripts && source ./env.sh; cd /w; set -eo pipefail
+            awk "/^[ \t]*cell *\\(/{skip=/TAPCELL|FILLCELL|AOI211_X1|OAI211_X1/} !skip{print} skip{n+=gsub(/{/,\"{\")-gsub(/}/,\"}\"); if(n==0)skip=0}" /OpenROAD-flow-scripts/flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib > build/sky/ng45.lib
+            for t in sky_alu p_core; do  # the small block first, to try the scripts
+              export TOP=$t
+              time yosys -q -l build/sky/yosys_$t.log -p "read_verilog build/sky/$t.v; hierarchy -check -top $t; script tools/sky130/core45.ys; write_verilog -noattr -noexpr -nohex -nodec build/sky/${t}_ng.v"
+              tail -40 build/sky/stat.txt; cp build/sky/stat.txt build/sky/stat_$t.txt
+              time openroad -exit -threads max tools/sky130/core45.tcl 2>&1 | tee build/sky/or_$t.log
+              ! grep -E "^(\[ERROR|Error)|repair_design: |detailed_placement: " build/sky/or_$t.log
+              gzip -f build/sky/${t}_*.def
+            done; chmod -R a+rwX build' 2>&1 | tee build/sky/core.log | tail -250
           exit ${PIPESTATUS[0]}
       - uses: actions/upload-artifact@v7
         if: always()
