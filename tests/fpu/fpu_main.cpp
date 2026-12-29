@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
   t.rst_n = 0; t.div_start = 0; t.start = 0; tick(); t.rst_n = 1;
   t.instr = op.instr; t.rm = rm;
   Case k, pipe[5];
-  if (op.div) {
+  if (op.div && !t.serial) {
     while (next(k, op)) {
       t.a = k.x[0]; t.b = k.x[1]; t.div_start = 1;
       tick();
@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
       t.a = k.x[0]; t.b = k.x[1]; t.c = k.x[2]; t.instr = k.instr; t.start = 1;
       tick();
       t.start = 0; t.a = ~k.x[0]; t.b = ~k.x[1]; t.c = ~k.x[2]; t.instr = ~k.instr;
-      for (int i = 0; !t.done; i++) { tick(); if (i > 20) return puts("the unit hangs"), 1; }
+      for (int i = 0; !t.done; i++) { tick(); if (i > 100) return puts("the unit hangs"), 1; }
       check(k, t.result, t.flags);
     }
   } else {

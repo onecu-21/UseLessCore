@@ -13,7 +13,9 @@
 // With SERIAL_MUL the product comes from a multiplier outside, which may take
 // several cycles. It starts together with an operation that raises need_prod,
 // `hold` keeps that operation in stage 1, and prod_in has to be there in the
-// cycle after `hold` falls.
+// cycle after `hold` falls. Division and square root work the same way then: the
+// quotient or root takes the place of a product. It has 56 digits after the
+// point, or 28 in single precision, and one more bit that stands for a remainder.
 module rv_fpu
   import rv_fp_pkg::*;
 #(
@@ -25,6 +27,8 @@ module rv_fpu
     output logic         need_prod,
     output logic [52:0]  man_a,     // factors, in the cycle of the operands
     output logic [52:0]  man_b,
+    output logic         skip,      // the quotient of the operation in stage 1 is not needed
+    output logic         odd,       // its operand has an odd exponent
     input  logic [31:0] instr,  // selects the operation
     input  logic [2:0]  rm,     // resolved rounding mode
     input  logic [63:0] a,      // rs1, an integer for moves and conversions from one
@@ -37,6 +41,8 @@ module rv_fpu
   typedef struct packed {
     logic fma;       // also addition and multiplication
     logic add;
+    logic div;       // only with SERIAL_MUL
+    logic sqrt;
     logic neg_p;     // negate the product
     logic neg_c;
     logic sgnj;
@@ -57,15 +63,19 @@ module rv_fpu
 
   op_t op, op1, op2, op3, op4;
   logic [4:0] funct5;
-  logic is_op, add, mul, src_d;
+  logic is_op, add, mul, div, sqrt, src_d;
   assign funct5 = instr[31:27];
   assign is_op  = instr[4];  // OP-FP, otherwise one of the four FMA opcodes
   assign add    = is_op && funct5[4:1] == 4'b0000;
   assign mul    = is_op && funct5 == 5'b00010;
+  assign div    = SERIAL_MUL && is_op && funct5 == 5'b00011;
+  assign sqrt   = SERIAL_MUL && is_op && funct5 == 5'b01011;
   always_comb begin
     op             = '0;
-    op.fma         = !is_op || add || mul;
+    op.fma         = !is_op || add || mul || div || sqrt;
     op.add         = add;
+    op.div         = div;
+    op.sqrt        = sqrt;
     op.neg_p       = !is_op && instr[3];
     op.neg_c       = is_op ? add && funct5[0] : instr[2];
     op.sgnj        = is_op && funct5 == 5'b00100;
@@ -101,7 +111,16 @@ module rv_fpu
     b1     <= add ? one : ub;
     c1     <= unpack(add ? b : c, src_d);
     // x * y is x * y + 0, with the zero that keeps the sign of the product.
-    if (mul) c1 <= '{sign: ua.sign ^ ub.sign, zero: 1'b1, default: '0};
+    if (mul || div) c1 <= '{sign: ua.sign ^ ub.sign, zero: 1'b1, default: '0};
+    // Dividing by zero is like multiplying by infinity, and the reverse.
+    if (div) begin
+      b1.inf  <= ub.zero;
+      b1.zero <= ub.inf;
+    end
+    if (sqrt) begin
+      b1 <= one;
+      c1 <= '{sign: ua.sign, zero: 1'b1, default: '0};
+    end
   end
 
   // ------------------------------------------------------------------ stage 2
@@ -139,7 +158,17 @@ module rv_fpu
   logic [7:0] align, align2;
   logic [5:0] c_tz;  // trailing zeros of the addend
   logic c_top, c_lost2;
-  assign exp_p = 14'(a1.exp) + 14'(b1.exp) + 14'sd56;
+  always_comb begin
+    logic signed [13:0] ea, eb, bias;
+    ea   = 14'(a1.exp);
+    eb   = 14'(b1.exp);
+    bias = 14'sd56;
+    if (op1.div || op1.sqrt) bias = op1.d ? 14'sd103 : 14'sd131;
+    if (op1.sqrt) ea = ea >>> 1;
+    exp_p = op1.div ? ea - eb + bias : ea + eb + bias;
+  end
+  assign skip = a1.zero || a1.inf || a1.nan || b1.zero || b1.inf || b1.nan;
+  assign odd  = a1.exp[0];
   assign diff  = exp_p - 14'(c1.exp);
   assign c_top = !c1.zero && (a1.zero || b1.zero || diff < 0);
   assign align = c_top || c1.zero ? 8'd0 : diff > 14'sd162 ? 8'd162 : diff[7:0];
@@ -161,7 +190,7 @@ module rv_fpu
   assign p_inf  = a1.inf || b1.inf;
   assign p_bad  = (a1.inf && b1.zero) || (a1.zero && b1.inf);
   assign c_sign = c1.sign ^ op1.neg_c;
-  assign bad    = p_bad || a1.snan || b1.snan || c1.snan
+  assign bad    = p_bad || (op1.sqrt && a1.sign && !a1.zero && !a1.nan) || a1.snan || b1.snan || c1.snan
                || (p_inf && c1.inf && !a1.nan && !b1.nan
                    && (a1.sign ^ b1.sign ^ op1.neg_p) != c_sign);
 
@@ -203,6 +232,7 @@ module rv_fpu
     end else if (op1.fma) begin
       sp2          <= bad || a1.nan || b1.nan || c1.nan || p_inf || c1.inf;
       sp2_flags.nv <= bad;
+      sp2_flags.dz <= op1.div && b1.inf && !a1.zero && !a1.inf && !a1.nan;
       sp2_bits     <= canonical_nan(op1.d);
       if (!bad && !a1.nan && !b1.nan && !c1.nan) begin
         if (op1.d) sp2_bits <= {p_inf ? a1.sign ^ b1.sign ^ op1.neg_p : c_sign, 63'h7ff0_0000_0000_0000};

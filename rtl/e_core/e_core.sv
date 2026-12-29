@@ -300,7 +300,7 @@ module e_core
   logic x_err, x_err_second, x_page_fault, x_pred;
   logic [63:0] x_rs1_q, x_rs2_q, x_rs3_q, x_rs1_w, x_rs2_w, x_rs3_w, x_rs1, x_rs2, x_rs3;
   logic x_m_hit1, x_m_hit2, x_m_hit3, x_w_hit1, x_w_hit2, x_w_hit3;
-  logic x_long, x_only_data, m_result_ready, x_hazard, fdiv_busy, x_cond, x_taken, x_exc, x_sys_bad;
+  logic x_long, x_only_data, m_result_ready, x_hazard, x_cond, x_taken, x_exc, x_sys_bad;
   logic [63:0] x_opa, x_opb, x_alu, x_tval, x_sum, x_jump, m_result;
   reg_t x_r1, x_r2, x_r3, m_rd;
   logic [3:0] x_cause;
@@ -329,7 +329,7 @@ module e_core
                        || (w_load && ((x.dec.use_rs1 && x_w_hit1) || (x.dec.use_rs2 && x_w_hit2 && !x_only_data)
                                       || (x.dec.use_rs3 && x_w_hit3)))
                        || (x_long && ((m_valid && m.dec.load) || w_stall))
-                       || (m_valid && m.dec.csr) || (x.dec.fp_div && fdiv_busy);
+                       || (m_valid && m.dec.csr);
   assign x_rs1_w        = x_w_hit1 ? w_data : x_rs1_q;
   assign x_rs2_w        = x_w_hit2 ? w_data : x_rs2_q;
   assign x_rs3_w        = x_w_hit3 ? w_data : x_rs3_q;
@@ -424,36 +424,19 @@ module e_core
   );
 
   // These units start on the way into M and cannot be cancelled there.
-  logic mul_done, div_busy, div_done, fdiv_done, fp_done, x_go;
-  logic [63:0] mul_result, div_result, fpu_result, fdiv_result;
+  logic mul_done, fp_done, x_go;
+  logic [63:0] mul_result, fpu_result;
   logic [2:0] x_rm;
-  logic fpu_done;
-  fflags_t fpu_flags, fdiv_flags, m_flags;
+  fflags_t m_flags;
 
   assign x_go = x_fire && !x_exc;
   assign x_rm = x.dec.fp_dyn ? frm : x.instr[14:12];
   e_fpu u_fpu (
       .clk, .rst_n,
-      .mul_start(x_go && x.dec.mul), .fp_start(x_go && x.dec.fp && !x.dec.fp_div),
+      .mul_start(x_go && (x.dec.mul || x.dec.div)), .fp_start(x_go && x.dec.fp), .mul_div(x.dec.div),
       .mul_w(x.dec.alu_w), .instr(x.instr), .rm(x_rm), .a(x_rs1), .b(x_rs2), .c(x_rs3),
-      .mul_done, .mul_result, .fp_done(fpu_done), .fp_result(fpu_result), .fp_flags(fpu_flags)
+      .mul_done, .mul_result, .fp_done, .fp_result(fpu_result), .fp_flags(m_flags)
   );
-  rv_div #(
-      .BITS(1)
-  ) u_div (
-      .clk, .rst_n, .kill(1'b0),
-      .start(x_go && x.dec.div), .is_signed(!x.instr[12]), .rem(x.instr[13]), .w(x.dec.alu_w),
-      .a(x_rs1), .b(x_rs2),
-      .busy(div_busy), .done(div_done), .take(1'b1), .result(div_result)
-  );
-  rv_fdiv #(
-      .STEPS(1)
-  ) u_fdiv (
-      .clk, .rst_n, .start(x_go && x.dec.fp_div), .kill(1'b0), .is_sqrt(x.instr[30]),
-      .d(x.instr[25]), .rm(x_rm), .a(x_rs1), .b(x_rs2),
-      .busy(fdiv_busy), .done(fdiv_done), .take(1'b1), .result(fdiv_result), .flags(fdiv_flags)
-  );
-  assign fp_done = m.dec.fp_div ? fdiv_done : fpu_done;
 
   // Everything fetched so far may be stale after these.
   assign m_resync = m.dec.fence_i || m.dec.sfence
@@ -463,8 +446,7 @@ module e_core
   always_comb begin
     m_done = m_valid;
     if (m.dec.load || m.dec.store) m_done = lsu_done;
-    if (m.dec.mul) m_done = mul_done;
-    if (m.dec.div) m_done = div_done;
+    if (m.dec.mul || m.dec.div) m_done = mul_done;
     if (m.dec.fp) m_done = fp_done;
     if (m.dec.wfi) m_done = m_valid && wfi_wake;
     // The walker and the instruction fetch have to see all earlier stores, and
@@ -492,7 +474,6 @@ module e_core
   assign m_commit     = m_done && !m_trap;
   assign csr_go       = m_commit && m.dec.csr;
   assign csr_no_write = m.instr[13] && m.instr[19:15] == 5'd0;
-  assign m_flags      = m.dec.fp_div ? fdiv_flags : fpu_flags;
 
   // FCLASS and FMV to an integer register have no flags. Any other operation
   // counts as changing them.
@@ -529,9 +510,8 @@ module e_core
     m_data = m_result;
     if (m.dec.load) m_data = lsu_rdata;
     if (m.dec.csr) m_data = csr_rdata;
-    if (m.dec.mul) m_data = mul_result;
-    if (m.dec.div) m_data = div_result;
-    if (m.dec.fp) m_data = m.dec.fp_div ? fdiv_result : fpu_result;
+    if (m.dec.mul || m.dec.div) m_data = mul_result;
+    if (m.dec.fp) m_data = fpu_result;
   end
 
   // ------------------------------------------------------- pipeline registers
@@ -594,7 +574,7 @@ module e_core
 
   // Fields that only earlier stages need
   logic unused;
-  assign unused = &{1'b0, m, div_busy, ic_err, ic_idle, i_m_we, i_m_wdata, i_m_wstrb, dc_err};
+  assign unused = &{1'b0, m, ic_err, ic_idle, i_m_we, i_m_wdata, i_m_wstrb, dc_err};
 
   // -------------------------------------------------------------------- trace
   assign trace_valid   = m_commit;

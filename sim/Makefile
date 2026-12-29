@@ -58,7 +58,7 @@ CORES      := e_core p_core
 SHARED_RTL := $(addprefix $(ROOT)/rtl/shared/,rv_pkg.sv rv_cexp.sv rv_decoder.sv rv_alu.sv rv_div.sv rv_priv.sv \
                 rv_pmp.sv rv_tlb.sv rv_ptw.sv rv_amo_alu.sv rv_fp_pkg.sv rv_fpu.sv rv_fdiv.sv \
                 rv_ram.sv rv_cache.sv)
-E_RTL      := $(SHARED_RTL) $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_mul.sv e_fpu.sv e_core.sv)
+E_RTL      := $(SHARED_RTL) $(addprefix $(ROOT)/rtl/e_core/,e_fetch.sv e_lsu.sv e_muldiv.sv e_fpu.sv e_core.sv)
 P_RTL      := $(SHARED_RTL) \
               $(addprefix $(ROOT)/rtl/p_core/,p_pkg.sv p_fifo.sv p_ibuf.sv p_bhash.sv p_bpred.sv p_fetch.sv p_align.sv p_decode.sv \
                 p_rename.sv p_iq.sv p_dcache.sv p_agu.sv p_lsu.sv p_muldiv.sv p_fpu.sv p_core.sv)
@@ -103,7 +103,7 @@ spike: tests
 
 # The floating-point units alone, against Berkeley TestFloat
 FPU_CASES ?= 1000000
-FPU_SRC   := $(addprefix $(ROOT)/rtl/,shared/rv_fp_pkg.sv shared/rv_fpu.sv shared/rv_fdiv.sv e_core/e_mul.sv e_core/e_fpu.sv)
+FPU_SRC   := $(addprefix $(ROOT)/rtl/,shared/rv_fp_pkg.sv shared/rv_fpu.sv shared/rv_fdiv.sv e_core/e_muldiv.sv e_core/e_fpu.sv)
 FPU_UNITS := e_core p_core
 $(FPU_UNITS:%=$(BUILD)/fpu_%/Vtb_fpu): $(BUILD)/fpu_%/Vtb_fpu: $(FPU_SRC) $(ROOT)/tests/fpu/tb_fpu.sv $(ROOT)/tests/fpu/fpu_main.cpp
 	verilator --cc --exe --build -j $(JOBS) --assert -Wall -Wno-SYNCASYNCNET -O3 -CFLAGS "-O2 -std=c++17" --top-module tb_fpu \
