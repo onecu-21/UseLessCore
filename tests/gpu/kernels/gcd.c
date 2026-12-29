@@ -19,4 +19,5 @@ static void check(unsigned id) {  // without division
   }
   result[id] = r[id] == a << s;
 }
+OUTPUT(r);
 LAUNCHES = {{run, N, TIMED}, {check, N, CHECK}, {0}};

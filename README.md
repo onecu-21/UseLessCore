@@ -1,9 +1,9 @@
 # UseLessCore
 
-SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core. 그리고 계산용 GPU 하나.
+SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core. 그리고 전용 명령어 집합을 쓰는 GPU 하나.
 
 - 설계 계획: [docs/spec_plan.md](docs/spec_plan.md)
-- GPU 설계: [docs/gpu.md](docs/gpu.md)
+- GPU 설계: [docs/gpu.md](docs/gpu.md), 명령어 집합: [docs/gpu_isa.md](docs/gpu_isa.md)
 - 구현 현황: [docs/status.md](docs/status.md) (`docs/status.json`에서 생성)
 
 ## 받기
@@ -59,7 +59,7 @@ make -C sim testfloat  # 부동소수점 연산기를 TestFloat와 비교
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim rand       # 랜덤 프로그램을 두 코어에서 실행하고 Spike와 비교
-make -C sim gpu        # GPU: 공식 테스트, C 커널, 랜덤 프로그램을 기준 모델과 비교
+make -C sim gpu        # GPU: TestFloat, 커널, 랜덤 프로그램을 기준 모델과 비교
 make -C sim bench      # 벤치마크를 Spike와 비교하고 IPC를 측정
 make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 17분
 make -C sim timing_e_core timing_p_core  # 가장 느린 경로 추정. `check`에는 들어 있지 않다

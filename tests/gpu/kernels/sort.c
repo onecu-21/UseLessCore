@@ -19,4 +19,5 @@ static void check(unsigned id) {
   for (unsigned i = 1; i < M; i++) ok &= data[id][i - 1] <= data[id][i];
   result[id] = ok && sum == 0;
 }
+OUTPUT(data);
 LAUNCHES = {{init, N, 0}, {run, N, TIMED}, {check, N, CHECK}, {0}};

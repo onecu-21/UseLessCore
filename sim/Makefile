@@ -16,7 +16,7 @@
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
 #   make -C sim synth_p_core  the same for the P-core (about 17 minutes, 5 GB of memory)
 #   make -C sim synth_memsys  the same for L2 and L3
-#   make -C sim gpu         the GPU: riscv-tests, C kernels and random programs, compared
+#   make -C sim gpu         the GPU: TestFloat, kernels and random programs, compared
 #                           with a model step by step (see gpu.mk)
 #   make -C sim synth_gpu   the same for the GPU
 #   make -C sim check       all of the above
