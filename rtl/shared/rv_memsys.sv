@@ -65,6 +65,7 @@ module rv_memsys #(
   logic [63:0] a_addr, a_wdata, a_rdata;
   logic [7:0] a_wstrb;
   logic r_valid, r_ready, r_we, r_atomic, r_track, r_rsp;  // before the atomics
+  logic hold, w_ready;  // the walker, which goes first, must not push an AMO aside
   logic [4:0] r_funct5;
   logic [63:0] r_wdata;
   rv_mem_arb #(
@@ -73,18 +74,19 @@ module rv_memsys #(
       .clk, .rst_n,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
-      .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid,
+      .w_req_valid(w_req_valid && !hold), .w_req_ready(w_ready), .w_req_addr, .w_rsp_valid,
       .d_req_atomic, .d_req_funct5, .d_req_track(1'b0),
       .m_req_valid(r_valid), .m_req_ready(r_ready), .m_req_we(r_we), .m_req_addr(a_addr),
       .m_req_wdata(r_wdata), .m_req_wstrb(a_wstrb), .m_rsp_valid(r_rsp),
       .m_req_atomic(r_atomic), .m_req_funct5(r_funct5), .m_req_track(r_track)
   );
+  assign w_req_ready = w_ready && !hold;
   rv_amo_seq #(
       .OPEN(Inflight)
   ) u_amo (
       .clk, .rst_n,
       .req_valid(r_valid), .req_ready(r_ready), .req_we(r_we), .req_atomic(r_atomic), .req_funct5(r_funct5),
-      .req_wdata(r_wdata), .req_wstrb(a_wstrb), .rsp_valid(r_rsp), .rsp_rdata,
+      .req_wdata(r_wdata), .req_wstrb(a_wstrb), .hold, .rsp_valid(r_rsp), .rsp_rdata,
       .m_req_valid(a_valid), .m_req_ready(a_ready), .m_req_we(a_we), .m_req_wdata(a_wdata),
       .m_rsp_valid(a_rsp), .m_rsp_rdata(a_rdata)
   );

@@ -4,6 +4,7 @@
 //
 // Requests and responses are in order on both sides. An AMO or SC waits until all
 // earlier requests are answered, and holds back the later ones until it is done.
+// The request of an AMO has to stay from its read to its write, while `hold` is set.
 module rv_amo_seq #(
     parameter int unsigned OPEN = 32  // requests on their way at most, power of two
 ) (
@@ -17,6 +18,7 @@ module rv_amo_seq #(
     input  logic [ 4:0] req_funct5,
     input  logic [63:0] req_wdata,  // the address goes past this module
     input  logic [ 7:0] req_wstrb,
+    output logic        hold,
     output logic        rsp_valid,
     output logic [63:0] rsp_rdata,
 
@@ -34,7 +36,7 @@ module rv_amo_seq #(
   logic [63:0] old, a, b, result;
 
   assign is_sc   = req_funct5 == 5'b00011;
-  assign special = req_valid && req_atomic && req_we;  // stays until it is taken
+  assign special = req_valid && req_atomic && req_we;
   assign fire    = m_req_valid && m_req_ready;
 
   // In PASS, an AMO sends its read and an SC its write. The request is taken with
@@ -42,6 +44,7 @@ module rv_amo_seq #(
   assign m_req_valid = state == PASS ? req_valid && (!special || open == '0) : state == WRITE;
   assign m_req_we    = state == WRITE || (req_we && !(special && !is_sc));
   assign req_ready   = state == PASS ? m_req_ready && (!special || (open == '0 && is_sc)) : state == WRITE && m_req_ready;
+  assign hold        = state == WAIT_OLD || state == WRITE;
   assign rsp_valid   = m_rsp_valid && state != WAIT_OLD;
   assign rsp_rdata   = state == WAIT_SC ? '0 : state == WAIT_WRITE ? old : m_rsp_rdata;
 
@@ -75,5 +78,5 @@ module rv_amo_seq #(
     end
   end
 
-  assert property (@(posedge clk) disable iff (!rst_n) special && !req_ready |=> special);
+  assert property (@(posedge clk) disable iff (!rst_n) hold |-> special && !is_sc && $stable(req_wdata));
 endmodule
