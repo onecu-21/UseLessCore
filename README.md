@@ -46,7 +46,7 @@ make -C berkeley-testfloat-3/build/Linux-x86_64-GCC testfloat_gen SPECIALIZE_TYP
 
 합성 확인에는 `sv2v`도 필요하다. Ubuntu의 Yosys가 읽지 못하는 SystemVerilog 문법을 Verilog로 바꿔 준다. [sv2v 릴리스](https://github.com/zachjs/sv2v/releases)의 `sv2v-Linux.zip`(확인한 버전: v0.0.13)에서 `sv2v`를 꺼내 `~/rv64-tools/bin/sv2v`에 둔다.
 
-내 컴퓨터에서 돌리지 않아도 된다. `main`에서 RTL이 바뀌면 GitHub Actions(`.github/workflows/synth.yml`)가 두 코어와 L2, L3의 합성과 타이밍 추정을 같은 버전의 도구로 실행하고, 결과를 [Actions](https://github.com/onecu-21/UseLessCore/actions/workflows/synth.yml)에 남긴다.
+내 컴퓨터에서 돌리지 않아도 된다. `main`에서 RTL이 바뀌면 GitHub Actions(`.github/workflows/synth.yml`)가 두 코어와 L2, L3의 합성과 타이밍 추정을 같은 버전의 도구로 실행한다. 바뀌지 않은 부분은 다시 합성하지 않고 전의 결과를 쓴다. 결과는 [Actions](https://github.com/onecu-21/UseLessCore/actions/workflows/synth.yml)에 남긴다.
 
 타이밍 추정에는 표준 셀 라이브러리가 필요하다. [OpenROAD-flow-scripts](https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts)의 `flow/platforms/nangate45/lib/NangateOpenCellLibrary_typical.lib`를 `~/rv64-tools/lib/nangate45.lib`에 둔다.
 

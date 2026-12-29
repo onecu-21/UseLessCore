@@ -1,5 +1,6 @@
 # Synthesis on GitHub's servers: the P-core needs more memory and time than a
 # desktop computer likes to give. The versions are those of the numbers in docs/.
+# A block that is the same as in an earlier run keeps the results of that run.
 name: synthesis
 
 on:
@@ -46,7 +47,29 @@ jobs:
           unzip -qj sv2v.zip sv2v-Linux/sv2v -d tools-ci && chmod +x tools-ci/sv2v
           curl -sSfL --retry 5 -o tools-ci/nangate45.lib "$LIB_URL"
           echo "$LIB_SHA  tools-ci/nangate45.lib" | sha256sum -c
+      # What the result depends on: the RTL without its comments, the commands,
+      # the scripts and the versions of the tools.
+      - name: Fingerprint
+        id: key
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          args=(SV2V="$PWD/tools-ci/sv2v" LIBERTY="$PWD/tools-ci/nangate45.lib")
+          v=$(make -C sim -n "$TARGET" "${args[@]}" | grep -o 'read_verilog [^;]*' | head -1 | cut -d' ' -f2)
+          make -s -C sim "$v" "${args[@]}"
+          make -C sim -n "$TARGET" "${args[@]}" > commands.txt
+          test -s "$v" && grep -q yosys commands.txt
+          key=$(cat "$v" commands.txt sim/synth.ys sim/timing.abc <(echo "$SV2V_SHA $LIB_SHA yosys-0.52") | sha256sum | cut -c1-40)
+          echo "key=$TARGET-$key" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        id: old
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: |
+            result.txt
+            build/synth
       - name: ${{ matrix.target }}
+        if: steps.old.outputs.cache-hit != 'true'
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -59,14 +82,17 @@ jobs:
               make -C sim "$TARGET" SV2V=/w/tools-ci/sv2v LIBERTY=/w/tools-ci/nangate45.lib
           ' 2>&1 | tee result.txt
       - name: Names of the registers
-        if: startsWith(matrix.target, 'timing_')
+        if: startsWith(matrix.target, 'timing_') && steps.old.outputs.cache-hit != 'true'
         run: |
           for f in build/synth/*_names.blif; do
             awk '/^\.(subckt|gate|latch)/{q="";if($2~/DFF|DLATCH/)for(i=3;i<=NF;i++)if($i~/^Q=/)q=substr($i,3)} /^\.cname/{if(q!="")print $2,q;q=""}' "$f" > "${f%_names.blif}_ff.txt"
           done
       - name: Summary
         if: always()
+        env:
+          SAME: ${{ steps.old.outputs.cache-hit }}
         run: |
+          if [ "$SAME" = true ]; then echo "Nothing changed; the result of an earlier run:" | tee -a "$GITHUB_STEP_SUMMARY"; tail -n 4 result.txt; fi
           { echo '```'; tail -n 12 result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
