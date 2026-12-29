@@ -11,7 +11,7 @@
 #include "soc.h"
 
 #ifndef ROUNDS
-#define ROUNDS 300
+#define ROUNDS 320
 #endif
 
 // a0, a1, a2: the variables x, y, z; a3: results; a4: a large number; a5: 1, but
@@ -148,11 +148,28 @@ static const struct {
 };
 #define TESTS (sizeof tests / sizeof tests[0])
 
-// Each group of harts has its own lines.
-static LINE vu64 mem[HARTS][16][8];
-static LINE res_t res[HARTS];
-static LINE uint64_t count[HARTS][TESTS][8];  // by group
+// The variables of BATCH runs are set up together. Then every run starts at its own
+// time, for all harts see the same clock.
+#define BATCH 16
+#define SLOT 320
+static LINE vu64 mem[HARTS][BATCH][3][8];
+static LINE res_t res[HARTS][BATCH];
+static LINE uint64_t count[HARTS][TESTS];  // by group
+static LINE vu64 start;
 static vu64 one = 1;
+
+static inline uint64_t now(void) {
+  uint64_t t;
+  __asm__ volatile("rdtime %0" : "=r"(t));
+  return t;
+}
+
+// Lines of a run: neighbours, or in the same bank, or with other variables in between
+static vu64 *place(int group, int run, int var, uint32_t c) {
+  int word = c & 3, line = c & 4 ? var * BATCH + run : run * 3 + var;
+  if (c & 8) line = (line * 8 + line / 6) % (3 * BATCH);
+  return &mem[group][0][0][0] + 8 * line + word;
+}
 
 int main(int hart) {
   uint64_t warm = 0;
@@ -160,7 +177,7 @@ int main(int hart) {
     int n = tests[t].threads;
     uint32_t common = 0x12345 + 77 * t, own = 0x777 + 991 * hart + t;
     for (int i = 0; i < 8; i++) rnd(&common), rnd(&own);
-    for (int round = 0; round < ROUNDS; round++) {
+    for (int round = 0; round < ROUNDS; round += BATCH) {
       // The same on all harts: who plays which part, and where
       int order[HARTS], me = 0;
       for (int i = 0; i < HARTS; i++) order[i] = i;
@@ -173,29 +190,38 @@ int main(int hart) {
       int group = me / n, part = me % n, plays = group < HARTS / n;
       uint32_t c = rnd(&common);
       if (!plays) group = c % (HARTS / n);
-      int step = c & 0x100 ? 8 : 1 + (c >> 9 & 3), first = c >> 12 & 15, word = c >> 16 & 7;
-      vu64 *var[3];
-      for (int i = 0; i < 3; i++) var[i] = &mem[group][(first + i * step + (step == 8 && i == 2)) & 15][word < 5 ? word : 0];
-      if (plays && part == (c >> 20) % n)
-        for (int i = 0; i < 3; i++) *var[i] = 0;
-      barrier();
-      uint32_t o = rnd(&own);
-      for (int i = 0; i < 3; i++) if (o >> i & 1) warm += *var[i];
+      if (plays)  // The one that sets a variable to 0 may keep its line.
+        for (int i = 0; i < BATCH; i++)
+          for (int v = 0; v < 3; v++)
+            if ((i + v) % n == part) *place(group, i, v, c) = 0;
       uint64_t uno = one;
-      FENCE(rw, rw);
       barrier();
-      for (int i = o >> 8 & 63; i > 0; i--) __asm__ volatile("");
-      if (plays) {
-        tests[t].body[part](var[0], var[1], var[2], res[group][part], 0x7fffffffffffffff, uno);
-      } else {
-        for (int i = 0; i < 4; i++) {
-          int k = rnd(&own) % 3;
-          if (o >> 16 & 1) var[k][3] = i;  // false sharing
-          else AMO("amoadd.d", &var[k][3], 1);
+      if (hart == 0) start = now() + 300;
+      barrier();
+      uint64_t at = start;
+      for (int i = 0; i < BATCH; i++, at += SLOT) {
+        uint32_t o = rnd(&own);
+        vu64 *var[3];
+        for (int v = 0; v < 3; v++) var[v] = place(group, i, v, c);
+        for (int v = 0; v < 3; v++) if (o >> v & 1) warm += *var[v];
+        FENCE(rw, rw);
+        uint64_t go = at + 160 + (o >> 8 & (o & 0x8000 ? 15 : 63));
+        while (now() < go) {
+        }
+        if (plays) {
+          tests[t].body[part](var[0], var[1], var[2], res[group][i][part], 0x7fffffffffffffff, uno);
+        } else {
+          for (int k = 0; k < 4; k++) {
+            int v = rnd(&own) % 3;
+            if (o >> 16 & 1) var[v][3] = k;  // false sharing
+            else AMO("amoadd.d", &var[v][3], 1);
+          }
         }
       }
       barrier();
-      if (plays && part == 0) count[group][t][0] += tests[t].out(res[group], *var[0], *var[1]);
+      if (plays && part == 0)
+        for (int i = 0; i < BATCH; i++)
+          count[group][t] += tests[t].out(res[group][i], *place(group, i, 0, c), *place(group, i, 1, c));
       barrier();
     }
   }
@@ -204,13 +230,13 @@ int main(int hart) {
     int bad = 0;
     for (unsigned t = 0; t < TESTS; t++) {
       uint64_t sum = 0;
-      for (int g = 0; g < HARTS; g++) sum += count[g][t][0];
+      for (int g = 0; g < HARTS; g++) sum += count[g][t];
       if (tests[t].kind != MAY && sum) bad = 1, print("FORBIDDEN ");
       print(tests[t].name);
       print(tests[t].kind == MAY ? " (may): " : ": ");
       number(sum);
       put('/');
-      number(ROUNDS * (HARTS / tests[t].threads));
+      number((ROUNDS + BATCH - 1) / BATCH * BATCH * (HARTS / tests[t].threads));
       put('\n');
     }
     finish(bad ? 3 : 1);

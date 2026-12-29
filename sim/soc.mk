@@ -25,7 +25,7 @@ SOC_TB   := $(ROOT)/rtl/shared/rv_clint.sv $(addprefix $(ROOT)/tb/,rv_mem.sv soc
 # With two P-cores Verilator believes that names in their modules hide each other.
 $(BUILD)/soc_%/Vtb_top: $(SOC_RTL) $(SOC_TB)
 	@mkdir -p $(BUILD)
-	verilator $(VFLAGS) -Wno-VARHIDDEN --top-module tb_top $(SOC_$*) --Mdir $(@D) $^
+	verilator $(subst -O2,-O3 -march=native,$(VFLAGS)) -Wno-VARHIDDEN --top-module tb_top $(SOC_$*) --Mdir $(@D) $^
 
 SOC_SRC   := $(ROOT)/tests/soc
 SOC_SEEDS ?= 1:300

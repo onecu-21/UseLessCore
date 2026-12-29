@@ -146,7 +146,8 @@ module rv_cache #(
         .wdata({WORDS{state == REFILL ? m_rsp_rdata : s1_wdata}})
     );
     assign hit_way[w] = line_valid[s1_set][w] && tag_q[w] == s1_addr[63-:TagW];
-    assign p_hit[w]   = line_valid[prb_line[6+:SetW]][w] && tag_q[w] == prb_line[63-:TagW];
+    // In REPLAY the tag of the new line came too late for the read; p_mine is for it.
+    assign p_hit[w]   = line_valid[prb_line[6+:SetW]][w] && tag_q[w] == prb_line[63-:TagW] && !(state == REPLAY && victim[w]);
   end
 
   always_comb begin
