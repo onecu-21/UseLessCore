@@ -49,7 +49,11 @@ module g_top
     output logic [LANES-1:0]        trace_wr,
     output logic [WarpW-1:0]        trace_wr_warp,
     output logic [4:0]              trace_wr_rd,
-    output logic [LANES-1:0][31:0]  trace_wr_data
+    output logic [LANES-1:0][31:0]  trace_wr_data,
+    output logic [LANES-1:0]        trace_fwr,
+    output logic [WarpW-1:0]        trace_fwr_warp,
+    output logic [4:0]              trace_fwr_rd,
+    output logic [LANES-1:0][31:0]  trace_fwr_data
 );
   // --------------------------------------------------------------------- host
   logic start, idle, wr_idle, disp_valid, disp_ready;
@@ -144,7 +148,8 @@ module g_top
       .d_req_wdata(d_wdata), .d_req_wstrb(d_wstrb), .d_rsp_valid(d_rsp), .d_rsp_line(d_line),
       .fault, .fault_pc, .fault_gid,
       .trace_valid, .trace_warp, .trace_gid, .trace_pc, .trace_mask, .trace_fault,
-      .trace_wr, .trace_wr_warp, .trace_wr_rd, .trace_wr_data
+      .trace_wr, .trace_wr_warp, .trace_wr_rd, .trace_wr_data,
+      .trace_fwr, .trace_fwr_warp, .trace_fwr_rd, .trace_fwr_data
   );
 
   // ------------------------------------------------------------------- caches

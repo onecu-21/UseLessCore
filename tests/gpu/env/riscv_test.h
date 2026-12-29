@@ -5,6 +5,8 @@
 #define GPU_RISCV_TEST_H
 #define RVTEST_RV32U
 #define RVTEST_RV64U
+#define RVTEST_RV32UF
+#define RVTEST_RV64UF
 #define TESTNUM gp
 #define RVTEST_CODE_BEGIN .text; .globl test_main; test_main:
 #define RVTEST_CODE_END

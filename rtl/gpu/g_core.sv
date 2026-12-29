@@ -1,4 +1,4 @@
-// SIMT core: WARPS groups of LANES threads. All threads run ordinary RV32IM
+// SIMT core: WARPS groups of LANES threads. All threads run ordinary RV32IMF
 // code, and each has its own program counter.
 //
 // Of the threads in a warp, those with the lowest PC run together. Compilers
@@ -14,6 +14,9 @@
 //   P  find the lowest PC                 X  calculate
 //   F  ask the instruction cache          Y  check for faults
 //   I  wait for the instruction           W  write the registers and PCs
+//
+// Floating-point operations leave in X for their own pipeline (g_fpu). They write
+// their register before the warp can read it, although the warp goes on after W.
 //
 // Memory accesses and divisions leave the pipeline in W. Their warp runs again
 // when they are complete. They write registers in cycles in which W does not;
@@ -73,7 +76,11 @@ module g_core
     output logic [LANES-1:0]        trace_wr,
     output logic [WarpW-1:0]        trace_wr_warp,
     output logic [4:0]              trace_wr_rd,
-    output logic [LANES-1:0][31:0]  trace_wr_data
+    output logic [LANES-1:0][31:0]  trace_wr_data,
+    output logic [LANES-1:0]        trace_fwr,     // floating-point registers
+    output logic [WarpW-1:0]        trace_fwr_warp,
+    output logic [4:0]              trace_fwr_rd,
+    output logic [LANES-1:0][31:0]  trace_fwr_data
 );
   // ---------------------------------------------------------- state of the warps
   logic [WARPS-1:0][LANES-1:0] alive;
@@ -180,13 +187,37 @@ module g_core
       .we(rf_we), .waddr({rf_warp, rf_rd}), .wdata(rf_wdata)
   );
 
+  // Floating-point registers, with a third port for FMADD
+  logic [LANES-1:0][31:0] x_f1, x_f2, x_f3, ff_wdata;
+  logic [LANES-1:0] ff_we;
+  logic [WarpW-1:0] ff_warp;
+  logic [4:0] ff_rd;
+  rv_ram #(
+      .DEPTH(WARPS * 32), .WIDTH(LANES * 32), .WE_W(LANES)
+  ) u_ff1 (
+      .clk, .re(d_valid), .raddr({d_warp, d_instr[19:15]}), .rdata(x_f1),
+      .we(ff_we), .waddr({ff_warp, ff_rd}), .wdata(ff_wdata)
+  );
+  rv_ram #(
+      .DEPTH(WARPS * 32), .WIDTH(LANES * 32), .WE_W(LANES)
+  ) u_ff2 (
+      .clk, .re(d_valid), .raddr({d_warp, d_instr[24:20]}), .rdata(x_f2),
+      .we(ff_we), .waddr({ff_warp, ff_rd}), .wdata(ff_wdata)
+  );
+  rv_ram #(
+      .DEPTH(WARPS * 32), .WIDTH(LANES * 32), .WE_W(LANES)
+  ) u_ff3 (
+      .clk, .re(d_valid), .raddr({d_warp, d_instr[31:27]}), .rdata(x_f3),
+      .we(ff_we), .waddr({ff_warp, ff_rd}), .wdata(ff_wdata)
+  );
+
   // -------------------------------------------------------------- X: calculate
   logic x_valid, x_err;
   logic [WarpW-1:0] x_warp;
   logic [31:2] x_pc, x_next;
   logic [31:0] x_target;
   logic [LANES-1:0] x_mask;
-  logic [LANES-1:0][31:0] x_rs1, x_rs2, x_alu, x_product, x_result;
+  logic [LANES-1:0][31:0] x_rs1, x_rs2, x_alu, x_product, x_result, x_s1, x_s2, x_int;
   logic [LANES-1:0][31:0] x_npc;
   logic [LANES-1:0] x_cond;
   assign x_next   = x_pc + 1'b1;
@@ -194,6 +225,12 @@ module g_core
   for (genvar l = 0; l < LANES; l++) begin : g_lanes
     assign x_rs1[l] = x_dec.rs1_zero ? '0 : x_r1[l];
     assign x_rs2[l] = x_dec.rs2_zero ? '0 : x_r2[l];
+    // Operands that may come from the floating-point registers
+    assign x_s1[l] = x_dec.rs1_f ? x_f1[l] : x_rs1[l];
+    assign x_s2[l] = x_dec.rs2_f ? x_f2[l] : x_rs2[l];
+    g_f2x u_f2x (
+        .op(x_dec.f2x_op), .f3(x_dec.f3), .is_unsigned(x_dec.fop.is_unsigned), .a(x_f1[l]), .b(x_f2[l]), .result(x_int[l])
+    );
     g_lane u_lane (
         .alu(x_dec.alu), .f3(x_dec.f3), .rs1(x_rs1[l]), .rs2(x_rs2[l]),
         .a(x_dec.opa_pc ? {x_pc, 2'b0} : x_rs1[l]), .b(x_dec.opb_imm ? x_dec.imm : x_rs2[l]),
@@ -205,6 +242,7 @@ module g_core
       if (x_dec.jalr) x_npc[l] = {x_alu[l][31:1], 1'b0};
       x_result[l] = x_alu[l];
       if (x_dec.jal || x_dec.jalr) x_result[l] = {x_next, 2'b0};
+      if (x_dec.f2x) x_result[l] = x_int[l];
       if (x_dec.csr) begin
         case (x_dec.csr_sel)
           CSR_GID:   x_result[l] = {gid[x_warp][31:LaneW], LaneW'(l)};
@@ -216,6 +254,40 @@ module g_core
       end
     end
   end
+
+  // Floating point. The divider rounds its results here, in cycles without another
+  // operation; its warp is not in the pipeline, so they exist.
+  typedef struct packed {
+    logic             last;   // the warp waits for this
+    logic [WarpW-1:0] warp;
+    logic [LANES-1:0] mask;
+    logic [4:0]       rd;
+  } fmeta_t;
+  logic x_fpu, v_raw, z_valid, v_valid, v_ready, v_fp;
+  logic [2:0] v_rm;
+  logic [WarpW-1:0] v_warp;
+  logic [LANES-1:0] v_mask, v_special, v_sign;
+  logic [4:0] v_rd;
+  logic [LANES-1:0][31:0] v_data, z_data;
+  logic [LANES-1:0][9:0] v_exp;
+  fmeta_t z;
+  fop_t raw_op;
+  assign x_fpu = x_valid && x_dec.fpu && !x_err;
+  assign v_raw = v_valid && v_fp && !x_fpu;
+  always_comb begin
+    raw_op     = '0;
+    raw_op.raw = 1'b1;
+    raw_op.rm  = v_rm;
+  end
+  g_fpu #(
+      .LANES(LANES), .META_W($bits(fmeta_t))
+  ) u_fpu (
+      .clk, .rst_n, .in_valid(x_fpu || v_raw), .in_op(x_fpu ? x_dec.fop : raw_op),
+      .in_meta(x_fpu ? {1'b0, x_warp, x_mask, x_dec.rd} : {1'b1, v_warp, v_mask, v_rd}),
+      .in_a(x_fpu ? x_s1 : v_data), .in_b(x_f2), .in_c(x_f3),
+      .in_special(v_special), .in_sign(v_sign), .in_exp(v_exp),
+      .out_valid(z_valid), .out_meta(z), .out_data(z_data)
+  );
 
   // ------------------------------------------------------- Y: check for faults
   logic y_valid, y_err;
@@ -245,11 +317,11 @@ module g_core
   end
 
   // ------------------------------------------------------------- W: write back
-  logic w_long, l_valid, l_ready, l_last, v_valid, v_ready, st_done;
-  logic [LANES-1:0] w_good, w_alive, l_mask, v_mask;
-  logic [WarpW-1:0] l_warp, v_warp, st_warp;
-  logic [4:0] l_rd, v_rd;
-  logic [LANES-1:0][31:0] l_data, v_data;
+  logic w_long, l_valid, l_ready, l_last, st_done;
+  logic [LANES-1:0] w_good, w_alive, l_mask;
+  logic [WarpW-1:0] l_warp, st_warp;
+  logic [5:0] l_rd;
+  logic [LANES-1:0][31:0] l_data;
   assign w_good  = w_mask & ~w_bad;
   assign w_ends  = w_cause == FAULT_NONE && w_dec.quit;
   assign w_alive = alive[w_warp] & ~w_bad & ~(w_ends ? w_mask : '0);
@@ -261,7 +333,7 @@ module g_core
   ) u_lsu (
       .clk, .rst_n,
       .in_valid(w_valid && w_long && !w_dec.div), .in_warp(w_warp), .in_mask(w_good),
-      .in_store(w_dec.store), .in_f3(w_dec.f3), .in_rd(w_dec.rd), .in_addr(w_result), .in_data(w_rs2),
+      .in_store(w_dec.store), .in_f3(w_dec.f3), .in_rd({w_dec.rd_f, w_dec.rd}), .in_addr(w_result), .in_data(w_rs2),
       .store_done(st_done), .store_warp(st_warp),
       .out_valid(l_valid), .out_ready(l_ready), .out_warp(l_warp), .out_mask(l_mask), .out_rd(l_rd),
       .out_last(l_last), .out_data(l_data),
@@ -273,21 +345,21 @@ module g_core
   ) u_div (
       .clk, .rst_n,
       .in_valid(w_valid && w_long && w_dec.div), .in_warp(w_warp), .in_mask(w_good), .in_rd(w_dec.rd),
-      .in_op(w_dec.f3[1:0]), .in_a(w_rs1), .in_b(w_rs2),
-      .out_valid(v_valid), .out_ready(v_ready), .out_warp(v_warp), .out_mask(v_mask), .out_rd(v_rd),
-      .out_data(v_data)
+      .in_fp(w_dec.rd_f), .in_op(w_dec.f3), .in_sqrt(w_dec.sqrt), .in_a(w_rs1), .in_b(w_rs2),
+      .out_valid(v_valid), .out_ready(v_ready), .out_fp(v_fp), .out_rm(v_rm), .out_warp(v_warp), .out_mask(v_mask),
+      .out_rd(v_rd), .out_data(v_data), .out_special(v_special), .out_sign(v_sign), .out_exp(v_exp)
   );
 
-  assign l_ready = !w_rf;
-  assign v_ready = !w_rf && !l_valid;
+  assign l_ready = l_rd[5] ? !z_valid : !w_rf;
+  assign v_ready = v_fp ? !x_fpu : !w_rf && !(l_valid && !l_rd[5]);
   always_comb begin
     rf_warp  = v_warp;
     rf_rd    = v_rd;
     rf_wdata = v_data;
-    rf_we    = v_valid && v_rd != '0 ? v_mask : '0;
-    if (l_valid) begin
+    rf_we    = v_valid && !v_fp && v_rd != '0 ? v_mask : '0;
+    if (l_valid && !l_rd[5]) begin
       rf_warp  = l_warp;
-      rf_rd    = l_rd;
+      rf_rd    = l_rd[4:0];
       rf_wdata = l_data;
       rf_we    = l_rd == '0 ? '0 : l_mask;
     end
@@ -296,6 +368,16 @@ module g_core
       rf_rd    = w_dec.rd;
       rf_wdata = w_result;
       rf_we    = w_good;
+    end
+    ff_warp  = l_warp;
+    ff_rd    = l_rd[4:0];
+    ff_wdata = l_data;
+    ff_we    = l_valid && l_rd[5] ? l_mask : '0;
+    if (z_valid) begin
+      ff_warp  = z.warp;
+      ff_rd    = z.rd;
+      ff_wdata = z_data;
+      ff_we    = z.mask;
     end
   end
 
@@ -321,7 +403,8 @@ module g_core
       end
       if (st_done) ready[st_warp] <= 1'b1;
       if (l_valid && l_ready && l_last) ready[l_warp] <= 1'b1;
-      if (v_valid && v_ready) ready[v_warp] <= 1'b1;
+      if (v_valid && v_ready && !v_fp) ready[v_warp] <= 1'b1;
+      if (z_valid && z.last) ready[z.warp] <= 1'b1;
       if (w_valid) begin
         alive[w_warp] <= w_alive;
         if (!w_long && w_alive != '0) ready[w_warp] <= 1'b1;
@@ -379,8 +462,8 @@ module g_core
       y_dec     <= x_dec;
       y_result  <= x_result;
       y_product <= x_product;
-      y_rs1     <= x_rs1;
-      y_rs2     <= x_rs2;
+      y_rs1     <= x_s1;
+      y_rs2     <= x_s2;
       y_npc     <= x_npc;
     end
     if (y_valid) begin
@@ -415,6 +498,10 @@ module g_core
   assign trace_wr_warp = rf_warp;
   assign trace_wr_rd   = rf_rd;
   assign trace_wr_data = rf_wdata;
+  assign trace_fwr      = ff_we;
+  assign trace_fwr_warp = ff_warp;
+  assign trace_fwr_rd   = ff_rd;
+  assign trace_fwr_data = ff_wdata;
 
   logic unused;
   assign unused = &{1'b0, start_pc[1:0], w_dec, y_npc};

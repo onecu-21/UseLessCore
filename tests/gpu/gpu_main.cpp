@@ -27,6 +27,9 @@
 #include "Vtb_gpu.h"
 #include "Vtb_gpu___024root.h"
 #include "verilated.h"
+extern "C" {
+#include "softfloat.h"
+}
 
 namespace {
 constexpr uint32_t kBase = 0x80000000, kSize = 8u << 20;
@@ -86,7 +89,7 @@ uint32_t symbol(const std::string& n) {
 enum { F_NONE, F_FETCH, F_ILLEGAL, F_TARGET, F_LOAD, F_STORE };
 struct Thread {
   bool alive = false;
-  uint32_t pc = 0, x[32] = {};
+  uint32_t pc = 0, x[64] = {};    // the floating-point registers are 32 to 63
   bool wait = false, any = false;  // a register write that the hardware still has to do
   uint32_t rd = 0, val = 0;
 };
@@ -117,6 +120,12 @@ struct Model {
     const int32_t sa = a, sb = b, imm = int32_t(i) >> 20;
     uint32_t next = pc + 4, v = 0;
     bool wr = true, any = false;
+    unsigned dest = rd;
+    const uint32_t fa = s.x[32 + (i >> 15 & 31)], fb = s.x[32 + (i >> 20 & 31)], fc = s.x[32 + (i >> 27)];
+    const float32_t A{fa}, B{fb};
+    const uint32_t rm = f3 == 7 ? 0 : f3, neg = 1u << 31;
+    softfloat_roundingMode = rm;
+    auto nan = [](uint32_t v) { return (v & 0x7fffffff) > 0x7f800000; };
     switch (i & 127) {
       case 0x37: v = i & ~0xfffu; break;
       case 0x17: v = pc + (i & ~0xfffu); break;
@@ -192,6 +201,74 @@ struct Model {
         }
         break;
       }
+      case 0x07: {
+        const uint32_t ad = a + imm;
+        if (f3 != 2) return F_ILLEGAL;
+        if (ad % 4 || ad - kBase >= kSize) return F_LOAD;
+        v = get32(ad);
+        dest = 32 + rd;
+        break;
+      }
+      case 0x27: {
+        const uint32_t ad = a + ((int32_t(i) >> 25 << 5) | rd);
+        if (f3 != 2) return F_ILLEGAL;
+        if (ad % 4 || ad - kBase >= kSize) return F_STORE;
+        std::memcpy(&mem[ad - kBase], &fb, 4);
+        wr = false;
+        break;
+      }
+      case 0x43: case 0x47: case 0x4b: case 0x4f:
+        if (rm > 4 || (f7 & 3)) return F_ILLEGAL;
+        v = f32_mulAdd({fa ^ (i & 8 ? neg : 0)}, B, {fc ^ (i & 4 ? neg : 0)}).v;
+        dest = 32 + rd;
+        break;
+      case 0x53: {
+        const uint32_t r2 = i >> 20 & 31;
+        dest = 32 + rd;
+        switch (f7) {
+          case 0x00: if (rm > 4) return F_ILLEGAL; v = f32_add(A, B).v; break;
+          case 0x04: if (rm > 4) return F_ILLEGAL; v = f32_sub(A, B).v; break;
+          case 0x08: if (rm > 4) return F_ILLEGAL; v = f32_mul(A, B).v; break;
+          case 0x0c: if (rm > 4) return F_ILLEGAL; v = f32_div(A, B).v; break;
+          case 0x2c: if (rm > 4 || r2) return F_ILLEGAL; v = f32_sqrt(A).v; break;
+          case 0x10:
+            if (f3 > 2) return F_ILLEGAL;
+            v = (fa & ~neg) | ((f3 == 0 ? fb : f3 == 1 ? ~fb : fa ^ fb) & neg);
+            break;
+          case 0x14: {
+            if (f3 > 1) return F_ILLEGAL;
+            const bool less = f32_lt_quiet(A, B) || (f32_eq(A, B) && (fa & neg));
+            v = nan(fa) && nan(fb) ? 0x7fc00000 : nan(fa) ? fb : nan(fb) ? fa : less == (f3 == 0) ? fa : fb;
+            break;
+          }
+          case 0x68:
+            if (rm > 4 || r2 > 1) return F_ILLEGAL;
+            v = (r2 ? ui32_to_f32(a) : i32_to_f32(sa)).v;
+            break;
+          case 0x78: if (f3 || r2) return F_ILLEGAL; v = a; break;
+          case 0x60:
+            if (rm > 4 || r2 > 1) return F_ILLEGAL;
+            v = r2 ? f32_to_ui32(A, rm, false) : f32_to_i32(A, rm, false);
+            dest = rd;
+            break;
+          case 0x50:
+            if (f3 > 2) return F_ILLEGAL;
+            v = f3 == 2 ? f32_eq(A, B) : f3 == 1 ? f32_lt(A, B) : f32_le(A, B);
+            dest = rd;
+            break;
+          case 0x70: {
+            if (f3 > 1 || r2) return F_ILLEGAL;
+            const uint32_t e = fa >> 23 & 255, m = fa & 0x7fffff;
+            const bool n = fa & neg;
+            v = f3 == 0 ? fa : e == 255 && m ? 1u << (m >> 22 ? 9 : 8)
+                             : 1u << (e == 255 ? (n ? 0 : 7) : e ? (n ? 1 : 6) : m ? (n ? 2 : 5) : (n ? 3 : 4));
+            dest = rd;
+            break;
+          }
+          default: return F_ILLEGAL;
+        }
+        break;
+      }
       case 0x0f:
         if (f3) return F_ILLEGAL;
         wr = false;
@@ -217,9 +294,9 @@ struct Model {
     }
     if (next & 2) return F_TARGET;
     s.pc = next;
-    if (wr && rd) {
-      s.x[rd] = v;
-      s.wait = true, s.any = any, s.rd = rd, s.val = v;
+    if (wr && dest) {
+      s.x[dest] = v;
+      s.wait = true, s.any = any, s.rd = dest, s.val = v;
     }
     return F_NONE;
   }
@@ -320,6 +397,8 @@ int main(int argc, char** argv) {
       }
       for (unsigned k = 0; k < model.lanes; k++)
         if (top.trace_wr >> k & 1) model.write(top.trace_wr_warp, k, top.trace_wr_rd, top.trace_wr_data[k]);
+      for (unsigned k = 0; k < model.lanes; k++)
+        if (top.trace_fwr >> k & 1) model.write(top.trace_fwr_warp, k, 32 + top.trace_fwr_rd, top.trace_fwr_data[k]);
       if (quiet_for > 20000) die("hangs");
       tick();
     }

@@ -16,8 +16,13 @@ RRR = "add sub sll slt sltu xor srl sra or and mul mulh mulhsu mulhu".split()
 DIV = "div divu rem remu".split()
 IMM = "addi slti sltiu xori ori andi".split()
 SHIFT = "slli srli srai".split()
+FMA = "fmadd.s fmsub.s fnmsub.s fnmadd.s".split()
+FRR = "fadd.s fsub.s fmul.s fadd.s fmul.s".split()
+FNR = "fsgnj.s fsgnjn.s fsgnjx.s fmin.s fmax.s".split()
+MODES = ["rne", "rtz", "rdn", "rup", "rmm", "dyn", "dyn"]
 labels = 0
 may_fault = seed % 4 == 0
+use_fp = seed % 3 != 0
 
 
 def label():
@@ -57,10 +62,41 @@ def memory():
         emit(f"{op_s} {src()}, {off}({at})")
 
 
+def freg():
+    return f"f{r.randrange(32)}"
+
+
+def rmode():
+    return ", " + r.choice(MODES)
+
+
+def floating():
+    k = r.random()
+    if k < 0.3:
+        emit(f"{r.choice(FRR)} {freg()}, {freg()}, {freg()}{rmode()}")
+    elif k < 0.5:
+        emit(f"{r.choice(FMA)} {freg()}, {freg()}, {freg()}, {freg()}{rmode()}")
+    elif k < 0.6:
+        emit(f"{r.choice(FNR)} {freg()}, {freg()}, {freg()}")
+    elif k < 0.65:
+        emit(f"fdiv.s {freg()}, {freg()}, {freg()}{rmode()}" if r.random() < 0.5 else f"fsqrt.s {freg()}, {freg()}{rmode()}")
+    elif k < 0.73:
+        emit(f"{r.choice(['fcvt.s.w', 'fcvt.s.wu'])} {freg()}, {src()}{rmode()}" if r.random() < 0.6 else f"fmv.w.x {freg()}, {src()}")
+    elif k < 0.81:
+        emit(f"{r.choice(['feq.s', 'flt.s', 'fle.s'])} {reg()}, {freg()}, {freg()}")
+    elif k < 0.88:
+        emit(f"{r.choice(['fcvt.w.s', 'fcvt.wu.s'])} {reg()}, {freg()}{rmode()}" if r.random() < 0.6
+             else f"{r.choice(['fmv.x.w', 'fclass.s'])} {reg()}, {freg()}")
+    else:
+        emit(f"{r.choice(['flw', 'fsw'])} {freg()}, {r.randrange(0, 256, 4)}({r.choice(['x8', 'x9'])})")
+
+
 def straight(n):
     for _ in range(n):
         k = r.random()
-        if k < 0.35:
+        if use_fp and r.random() < 0.45:
+            floating()
+        elif k < 0.35:
             emit(f"{r.choice(RRR)} {reg()}, {src()}, {src()}")
         elif k < 0.55:
             emit(f"{r.choice(IMM)} {reg()}, {src()}, {r.randrange(-2048, 2048)}")
@@ -150,7 +186,14 @@ for x in REGS:
     else:
         emit(f"li {x}, {r.getrandbits(32) | 1}")
         emit(f"mul {x}, {x}, a0" if x != "x10" else "csrr x10, 0xcc0")
-funcs = [f"f{i}" for i in range(4)]
+if use_fp:
+    for i in range(32):
+        v = r.choice([r.getrandbits(32), r.getrandbits(23), 0x7F800000, 0x3F800000 + r.getrandbits(24), r.getrandbits(31) & 0x40FFFFFF, 0x80000000, 0x7FC00000])
+        emit(f"li x5, {v}")
+        if r.random() < 0.4:
+            emit("add x5, x5, a0")
+        emit(f"fmv.w.x f{i}, x5")
+funcs = [f"func{i}" for i in range(4)]
 OUT.append("L0:")
 for _ in range(3):
     block(3, 0, funcs)

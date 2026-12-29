@@ -2,7 +2,7 @@
 """Compare the floating-point units with Berkeley TestFloat: every function of F
 and D that it has, in all five rounding modes.
 
-usage: run.py SIM TESTFLOAT_GEN JOBS CASES
+usage: run.py SIM TESTFLOAT_GEN JOBS CASES [single]
 """
 import re
 import subprocess
@@ -10,6 +10,11 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 MODES = ["near_even", "minMag", "min", "max", "near_maxMag"]  # numbered like frm
+
+
+# For units without double precision and without 64-bit integers
+SINGLE = ([f"f32_{op}" for op in "add sub mul div sqrt eq le lt mulAdd to_i32 to_ui32".split()]
+          + ["i32_to_f32", "ui32_to_f32"])
 
 
 def functions():
@@ -44,8 +49,9 @@ def run(job):
 
 
 def main():
-    sim, gen, jobs, cases = sys.argv[1:]
-    work = [(sim, gen, cases, f, rm) for f in functions() for rm in range(5)]
+    sim, gen, jobs, cases = sys.argv[1:5]
+    names = SINGLE if sys.argv[5:] == ["single"] else functions()
+    work = [(sim, gen, cases, f, rm) for f in names for rm in range(5)]
     with ThreadPoolExecutor(int(jobs)) as pool:
         results = list(pool.map(run, work))
     for _, wrong, text in results:

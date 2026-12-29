@@ -26,19 +26,25 @@ module tb_gpu
     output logic [15:0]              trace_wr,
     output logic [$clog2(WARPS)-1:0] trace_wr_warp,
     output logic [4:0]               trace_wr_rd,
-    output logic [15:0][31:0]        trace_wr_data
+    output logic [15:0][31:0]        trace_wr_data,
+    output logic [15:0]              trace_fwr,
+    output logic [$clog2(WARPS)-1:0] trace_fwr_warp,
+    output logic [4:0]               trace_fwr_rd,
+    output logic [15:0][31:0]        trace_fwr_data
 );
   logic m_valid, m_ready, m_we, m_rsp, m_err;
   logic [63:0] m_addr, m_wdata, m_rdata;
   logic [7:0] m_wstrb;
-  logic [LANES-1:0] mask, flt, wr;
-  logic [LANES-1:0][31:0] data;
+  logic [LANES-1:0] mask, flt, wr, fwr;
+  logic [LANES-1:0][31:0] data, fdata;
   assign warps         = 8'(WARPS);
   assign lanes         = 8'(LANES);
   assign trace_mask    = 16'(mask);
   assign trace_fault   = 16'(flt);
   assign trace_wr      = 16'(wr);
   assign trace_wr_data = 512'(data);
+  assign trace_fwr      = 16'(fwr);
+  assign trace_fwr_data = 512'(fdata);
 
   g_top #(
       .WARPS(WARPS), .LANES(LANES), .DCACHE_WAYS(DCACHE_WAYS)
@@ -47,7 +53,8 @@ module tb_gpu
       .m_req_valid(m_valid), .m_req_ready(m_ready), .m_req_we(m_we), .m_req_addr(m_addr),
       .m_req_wdata(m_wdata), .m_req_wstrb(m_wstrb), .m_rsp_valid(m_rsp), .m_rsp_rdata(m_rdata),
       .trace_valid, .trace_warp, .trace_gid, .trace_pc, .trace_mask(mask), .trace_fault(flt),
-      .trace_wr(wr), .trace_wr_warp, .trace_wr_rd, .trace_wr_data(data)
+      .trace_wr(wr), .trace_wr_warp, .trace_wr_rd, .trace_wr_data(data),
+      .trace_fwr(fwr), .trace_fwr_warp, .trace_fwr_rd, .trace_fwr_data(fdata)
   );
   rv_mem #(
       .SIZE_WORDS(1 << 20), .LATENCY(MEM_LATENCY), .STALL(MEM_STALL)

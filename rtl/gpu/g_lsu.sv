@@ -20,7 +20,7 @@ module g_lsu #(
     input  logic [LANES-1:0]        in_mask,   // not zero
     input  logic                    in_store,
     input  logic [2:0]              in_f3,
-    input  logic [4:0]              in_rd,
+    input  logic [5:0]              in_rd,     // bit 5: a floating-point register
     input  logic [LANES-1:0][31:0]  in_addr,   // aligned to the size
     input  logic [LANES-1:0][31:0]  in_data,
 
@@ -31,7 +31,7 @@ module g_lsu #(
     input  logic                    out_ready,
     output logic [WarpW-1:0]        out_warp,
     output logic [LANES-1:0]        out_mask,
-    output logic [4:0]              out_rd,
+    output logic [5:0]              out_rd,
     output logic                    out_last,  // the instruction is complete
     output logic [LANES-1:0][31:0]  out_data,
 
@@ -49,7 +49,7 @@ module g_lsu #(
     logic [LANES-1:0] mask;
     logic             store;
     logic [2:0]       f3;
-    logic [4:0]       rd;
+    logic [5:0]       rd;
   } meta_t;
 
   // -------------------------------------------------------------------- queue
@@ -108,7 +108,7 @@ module g_lsu #(
   typedef struct packed {
     logic [WarpW-1:0]       warp;
     logic [LANES-1:0]       mask;
-    logic [4:0]             rd;
+    logic [5:0]             rd;
     logic                   last;
     logic [LANES-1:0][31:0] data;
   } result_t;
