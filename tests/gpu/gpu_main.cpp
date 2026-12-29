@@ -6,7 +6,7 @@
 // with address 0. Every entry runs on the GPU in turn; its address in the table is the
 // argument of the threads. Flag 1: report its speed. Flag 2: every thread writes 1 to
 // `result[thread]` if all is well. Flag 4: the host writes new values to the array
-// `host` before the start.
+// `host` before the start. Flag 8: it copies 64 bytes from `newcode` to `code`.
 //
 // A model runs next to the hardware. It executes each instruction when the hardware
 // completes it, for all threads of the warp, and compares: which threads run, their
@@ -343,6 +343,11 @@ int main(int argc, char** argv) {
       const uint32_t v = i + 1000 * (n + 1), a = symbol("host") + 4 * i - kBase;
       std::memcpy(&mem.at(a), &v, 4);
       std::memcpy((uint8_t*)&hw + a, &v, 4);
+    }
+    if (flags & 8) {
+      const uint32_t to = symbol("code") - kBase, from = symbol("newcode") - kBase;
+      std::memcpy(&mem.at(to), &mem.at(from), 64);
+      std::memcpy((uint8_t*)&hw + to, &mem.at(from), 64);
     }
     put(1, get32(l)), put(2, l), put(3, count);
     model.launch(get32(l), l, count);

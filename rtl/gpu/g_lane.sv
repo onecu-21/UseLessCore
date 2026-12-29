@@ -63,7 +63,7 @@ module g_lane
     mag = {1'b0, whole} + 33'(up);
     // A NaN counts as the largest number.
     if (is_unsigned) begin
-      over  = exp > 8'd158 || mag[32] || (sign && mag != '0);
+      over  = exp > 8'd158 || mag[32] || sign;
       limit = sign && a[30:0] <= 31'h7f80_0000 ? '0 : '1;
     end else begin
       over  = exp > 8'd158 || mag > (sign ? 33'h8000_0000 : 33'h7fff_ffff);
