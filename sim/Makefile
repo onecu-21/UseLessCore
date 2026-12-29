@@ -181,10 +181,12 @@ synth_e_core synth_p_core synth_rv_memsys: synth_%: $(BUILD)/synth/%.v
 	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 
 # Delay of the logic between registers, without the registers themselves, wires
-# and RAMs. abc optimizes for speed only: its area scripts make paths longer.
+# and RAMs. abc optimizes for speed only: its area scripts make paths longer. The
+# two netlists are for listing more paths: gates, and the names of the registers.
 TIMING_YS = read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; \
-            synth -flatten -run begin:abc; dfflibmap -liberty $(LIBERTY); \
-            abc -liberty $(LIBERTY) -script $(ROOT)/sim/timing.abc; opt_clean; stat -liberty $(LIBERTY)
+            synth -flatten -run begin:abc; write_blif -icells -cname $(BUILD)/synth/$*_names.blif; dfflibmap -liberty $(LIBERTY); \
+            abc -liberty $(LIBERTY) -script $(ROOT)/sim/timing.abc; opt_clean; stat -liberty $(LIBERTY); \
+            write_blif -cname -gates $(BUILD)/synth/$*_mapped.blif
 timing_e_core timing_p_core timing_rv_memsys: timing_%: $(BUILD)/synth/%.v
 	yosys -q -l $(BUILD)/synth/$*_timing.log -p '$(TIMING_YS)'
 	@grep -o 'Delay = *[0-9.]* ps' $(BUILD)/synth/$*_timing.log | tail -1
