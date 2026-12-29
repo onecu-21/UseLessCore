@@ -212,7 +212,9 @@ def program(seed, harts):
         out += hart.out
         out += ["  addi s4, s4, -1", "  beqz s4, 4f", "  j 2b", "4: j end"]
     out += ["end:", "  fence rw,rw", "  li t0, 1", "  amoadd.d.aqrl t1, t0, (s2)", f"  li t0, {harts * (rounds + 1)}",
-            "3: ld t1, 0(s2)", "  bltu t1, t0, 3b", "  bnez s5, 5f", "  la t0, tohost", "  li t1, 1", "  fence rw,rw",
+            "3: ld t1, 0(s2)", "  bltu t1, t0, 3b", "  bnez s5, 5f",
+            # The last AMO of another hart may have taken effect but not be complete yet.
+            "  li t0, 300", "6: addi t0, t0, -1", "  bnez t0, 6b", "  la t0, tohost", "  li t1, 1", "  fence rw,rw",
             "  sd t1, 0(t0)", "5: j 5b",
             ".data", ".balign 64", "tohost: .dword 0", ".balign 64", "barrier: .dword 0", ".balign 64",
             "tables: " + "\n".join(f"  .dword hart{h}" for h in range(harts)), ".balign 4096", "shared:"]
