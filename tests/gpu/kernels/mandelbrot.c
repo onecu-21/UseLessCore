@@ -18,4 +18,5 @@ static void run(unsigned id) {
   }
   image[id] = n;
 }
+OUTPUT(image);
 LAUNCHES = {{run, W * H, TIMED}, {0}};

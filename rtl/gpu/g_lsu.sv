@@ -20,10 +20,11 @@ module g_lsu #(
     input  logic [LANES-1:0]        in_mask,   // not zero
     input  logic                    in_store,
     input  logic [2:0]              in_f3,
-    input  logic [5:0]              in_rd,     // bit 5: a floating-point register
+    input  logic [5:0]              in_rd,
     input  logic [LANES-1:0][31:0]  in_addr,   // aligned to the size
     input  logic [LANES-1:0][31:0]  in_data,
 
+    output logic [LANES-1:0]        trace_mem,  // for tests: these lanes have their access now
     output logic                    store_done,
     output logic [WarpW-1:0]        store_warp,
 
@@ -103,6 +104,7 @@ module g_lsu #(
   assign req_addr   = {lead[31:6], a.store ? lead[5:3] : 3'b0, 3'b0};
   assign store_done = fire && last && a.store;
   assign store_warp = a.warp;
+  assign trace_mem  = fire ? group : '0;
 
   // ----------------------------------------------------------------- response
   typedef struct packed {

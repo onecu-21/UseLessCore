@@ -14,4 +14,5 @@ static void check(unsigned i) {
   for (int k = N - 1; k >= 0; k--) s += (int32_t)(mix(i / N * N + k) & 1023) * ((int32_t)(mix(k * N + i % N + 5000) & 1023) - 512);
   result[i] = s == c[i / N][i % N];
 }
+OUTPUT(c);
 LAUNCHES = {{init, N * N, 0}, {run, N * N, TIMED}, {check, N * N, CHECK}, {0}};

@@ -1,21 +1,24 @@
-// Pipelined single-precision unit for all lanes: every operation with a
-// floating-point result. One operation per cycle, always ready.
+// Arithmetic pipeline of a vector engine: everything that writes a register,
+// except loads. One operation per cycle for all lanes, always ready.
 //
-//   0  unpack; select, compare and move     3  add
+//   0  unpack; select                       3  add
 //   1  multiply                             4  normalize
-//   2  align the addend                     5  round
+//   2  align the addend; integer product    5  round
 //
-// The result is written in the cycle after that, six cycles after the operands
-// came. A warp reads registers again seven cycles after it did so, at the
-// earliest, so nobody ever waits for this unit.
+// Results that were ready in stage 0 only pass through, so all results come in
+// order and need one write port. The register is written in the cycle after
+// stage 5, six cycles after the operands came. A warp reads registers again seven
+// cycles after it did so, at the earliest, so nobody ever waits for this unit.
 //
-// Quotients and roots come from g_div (`in_raw`) and are only rounded here.
+// Floating point is single precision with subnormal numbers, rounded to nearest
+// even. A NaN result is always 7fc00000. Quotients and roots come from g_div
+// (`in_op.raw`) and are only rounded here.
 //
 // The sum has 80 bits. Its top bit is for the carry, the addend starts at the next
 // one, the product takes bits 50 to 3, and bit 0 stands for all that was shifted out.
 // A product of a subnormal number may have no more than 24 bits: 2 and 1 are for
 // rounding it.
-module g_fpu
+module g_pipe
   import g_pkg::*;
 #(
     parameter int unsigned LANES = 8,
@@ -26,7 +29,8 @@ module g_fpu
     input  logic                   in_valid,
     input  fop_t                   in_op,
     input  logic [META_W-1:0]      in_meta,
-    input  logic [LANES-1:0][31:0] in_a,     // an integer for FCVT.S.W and FMV.W.X
+    input  logic [LANES-1:0][31:0] in_value,  // with in_op.pass
+    input  logic [LANES-1:0][31:0] in_a,
     input  logic [LANES-1:0][31:0] in_b,
     input  logic [LANES-1:0][31:0] in_c,
     // With in_op.raw: a special value in in_a, or a sign, an exponent and 28 bits
@@ -41,17 +45,15 @@ module g_fpu
   localparam int unsigned STAGES = 6;
   logic [STAGES:1] valid;
   logic [STAGES:1][META_W-1:0] meta;
-  logic [STAGES-1:1][2:0] rm;
-  logic direct1, cvt1;
+  fop_t op1, op2;
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) valid <= '0;
     else valid <= {valid[STAGES-1:1], in_valid};
   end
   always_ff @(posedge clk) begin
     meta    <= {meta[STAGES-1:1], in_meta};
-    rm      <= {rm[STAGES-2:1], in_op.rm};
-    direct1 <= in_op.raw || in_op.cvt;
-    cvt1    <= in_op.cvt;
+    op1     <= in_op;
+    op2     <= op1;
   end
   assign out_valid = valid[STAGES];
   assign out_meta  = meta[STAGES];
@@ -65,9 +67,9 @@ module g_fpu
       a = in_a[l];
       b = in_op.add ? 32'h3f80_0000 : in_b[l];
       c = in_op.add ? in_b[l] : in_c[l];
-      sp = a[31] ^ b[31] ^ in_op.neg_p;
+      sp = a[31] ^ b[31];
       if (in_op.mul) c = {sp, 31'b0};
-      sc     = c[31] ^ in_op.neg_c;
+      sc     = c[31];
       nan_a  = a[30:23] == '1 && a[22:0] != '0;
       nan_b  = b[30:23] == '1 && b[22:0] != '0;
       nan_c  = c[30:23] == '1 && c[22:0] != '0;
@@ -82,18 +84,11 @@ module g_fpu
 
       special = 1'b1;
       value   = 32'h7fc0_0000;
-      if (in_op.mv) value = a;
-      else if (in_op.sgnj) begin
-        value = a;
-        case (in_op.f3[1:0])
-          2'd0:    value[31] = b[31];
-          2'd1:    value[31] = !b[31];
-          default: value[31] = a[31] ^ b[31];
-        endcase
-      end else if (in_op.minmax) begin
+      if (in_op.pass) value = in_value[l];
+      else if (in_op.fmin || in_op.fmax) begin
         if (nan_a && !nan_b) value = b;
         else if (nan_b && !nan_a) value = a;
-        else if (!nan_a) value = less ^ in_op.f3[0] ? a : b;
+        else if (!nan_a) value = less ^ in_op.fmax ? a : b;
       end else if (in_op.raw) begin
         special = in_special[l];
         value   = a;
@@ -105,19 +100,28 @@ module g_fpu
       else special = 1'b0;
     end
 
+    logic unused_lane;
+    assign unused_lane = &{1'b0, full[65:64]};
     logic special1, special2, special3, special4, special5;
     logic [31:0] value1, value2, value3, value4, value5;
     logic sp1, sc1, sp2, sc2, sp3, sc3, sign4, sign5;
-    logic [23:0] ma1, mb1, mc1, mc2;
+    logic signed [32:0] ma1, mb1;
+    logic [23:0] mc1, mc2;
     logic signed [10:0] ep1, ec1, ec2, sh2, etop3, etop4;
-    logic [31:0] int1;
+    logic [31:0] int1, c1, c2;
     always_ff @(posedge clk) begin
       special1 <= special;
       value1   <= value;
       sp1      <= in_op.raw ? in_sign[l] : in_op.cvt ? neg : sp;
       sc1      <= in_op.raw ? in_sign[l] : in_op.cvt ? neg : sc;
-      ma1      <= {a[30:23] != '0, a[22:0]};
-      mb1      <= {b[30:23] != '0, b[22:0]};
+      if (in_op.imul || in_op.imulh) begin
+        ma1 <= $signed({neg, a});
+        mb1 <= $signed({!in_op.is_unsigned && b[31], b});
+      end else begin
+        ma1 <= $signed({9'b0, a[30:23] != '0, a[22:0]});
+        mb1 <= $signed({9'b0, b[30:23] != '0, b[22:0]});
+      end
+      c1       <= in_c[l];
       mc1      <= {c[30:23] != '0, c[22:0]};
       // The exponents of the bit before the point, with the bias
       // A product of zero must not push the addend away.
@@ -129,18 +133,23 @@ module g_fpu
     // -------------------------------------------------------------- 1: multiply
     // An integer or a quotient takes the place of the product. It starts at the top
     // of the sum, not at the bottom.
+    logic signed [65:0] full;
     logic [47:0] prod2;
+    logic [63:0] iprod2;
     logic direct2;
+    assign full = ma1 * mb1;
     always_ff @(posedge clk) begin
       special2 <= special1;
       value2   <= value1;
       sp2      <= sp1;
       sc2      <= sc1;
-      direct2  <= direct1;
+      direct2  <= op1.raw || op1.cvt;
+      c2       <= op1.imad ? c1 : '0;
+      iprod2   <= full[63:0];
       mc2      <= mc1;
       ec2      <= ec1;
       sh2      <= ep1 + 11'sd29 - ec1;
-      prod2    <= !direct1 ? ma1 * mb1 : cvt1 ? {int1, 16'b0} : {1'b0, int1[28:0], 18'b0};
+      prod2    <= op1.cvt ? {int1, 16'b0} : !op1.raw ? full[47:0] : {1'b0, int1[28:0], 18'b0};
     end
 
     // ----------------------------------------------------------------- 2: align
@@ -153,8 +162,8 @@ module g_fpu
     assign shift           = sh2 < 0 ? 7'd0 : sh2 > 11'sd78 ? 7'd78 : sh2[6:0];
     assign {aligned, lost} = shift_right({mc2, 54'b0}, shift);
     always_ff @(posedge clk) begin
-      special3 <= special2;
-      value3   <= value2;
+      special3 <= special2 || op2.imul || op2.imulh;
+      value3   <= op2.imul ? iprod2[31:0] + c2 : op2.imulh ? iprod2[63:32] : value2;
       sp3      <= sp2;
       sc3      <= sc2;
       etop3    <= direct2 || sh2 < 0 ? ec2 : ec2 + sh2;
@@ -175,7 +184,7 @@ module g_fpu
         sign4 <= sp3;
       end else begin
         sum4  <= diff[80] ? cv3 - pv3 : diff[79:0];
-        sign4 <= diff[80] ? sc3 : diff[79:0] == '0 ? rm[3] == 3'd2 : sp3;
+        sign4 <= diff[80] ? sc3 : diff[79:0] == '0 ? 1'b0 : sp3;
       end
     end
 
@@ -203,25 +212,17 @@ module g_fpu
     end
 
     // ----------------------------------------------------------------- 5: round
-    logic up, to_inf;
     logic [33:0] rounded;
-    always_comb begin
-      case (rm[5])
-        3'd1:    up = 1'b0;
-        3'd2:    up = sign5 && (half5 || rest5);
-        3'd3:    up = !sign5 && (half5 || rest5);
-        3'd4:    up = half5;
-        default: up = half5 && (rest5 || man5[0]);
-      endcase
-      to_inf  = rm[5] != 3'd1 && !(rm[5] == 3'd2 && !sign5) && !(rm[5] == 3'd3 && sign5);
-      rounded = {man5[23] ? exp5 : 11'd0, man5[22:0]} + 34'(up);
-    end
+    assign rounded = {man5[23] ? exp5 : 11'd0, man5[22:0]} + 34'(half5 && (rest5 || man5[0]));
     always_ff @(posedge clk) begin
       if (special5) out_data[l] <= value5;
-      else if (rounded[33:23] >= 11'd255) out_data[l] <= {sign5, to_inf ? 31'h7f80_0000 : 31'h7f7f_ffff};
+      else if (rounded[33:23] >= 11'd255) out_data[l] <= {sign5, 31'h7f80_0000};
       else out_data[l] <= {sign5, rounded[30:0]};
     end
   end
+
+  logic unused;
+  assign unused = &{1'b0, op2};
 
   // The low bit tells if a one was shifted out.
   function automatic logic [78:0] shift_right(input logic [77:0] x, input logic [6:0] n);

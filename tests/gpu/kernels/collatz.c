@@ -20,4 +20,5 @@ static void check(unsigned id) {
   }
   result[id] = n == steps[id];
 }
+OUTPUT(steps);
 LAUNCHES = {{run, N, TIMED}, {check, N, CHECK}, {0}};

@@ -2,7 +2,7 @@
 // one bit per cycle with the same subtractor. Operations wait in a queue with one
 // place for every warp, so it can never be full.
 //
-// Floating-point results are not rounded yet: see in_raw in g_fpu.
+// Floating-point results are not rounded yet: see g_pipe.
 module g_div #(
     parameter int unsigned WARPS = 8,
     parameter int unsigned LANES = 8,
@@ -13,19 +13,18 @@ module g_div #(
     input  logic                    in_valid,
     input  logic [WarpW-1:0]        in_warp,
     input  logic [LANES-1:0]        in_mask,
-    input  logic [4:0]              in_rd,
+    input  logic [5:0]              in_rd,
     input  logic                    in_fp,
-    input  logic [2:0]              in_op,     // DIV, DIVU, REM, REMU, or the rounding mode
+    input  logic [1:0]              in_op,     // signed or unsigned quotient, signed or unsigned remainder
     input  logic                    in_sqrt,
     input  logic [LANES-1:0][31:0]  in_a,
     input  logic [LANES-1:0][31:0]  in_b,
     output logic                    out_valid,
     input  logic                    out_ready,
     output logic                    out_fp,
-    output logic [2:0]              out_rm,
     output logic [WarpW-1:0]        out_warp,
     output logic [LANES-1:0]        out_mask,
-    output logic [4:0]              out_rd,
+    output logic [5:0]              out_rd,
     output logic [LANES-1:0][31:0]  out_data,
     output logic [LANES-1:0]        out_special,
     output logic [LANES-1:0]        out_sign,
@@ -34,9 +33,9 @@ module g_div #(
   typedef struct packed {
     logic [WarpW-1:0] warp;
     logic [LANES-1:0] mask;
-    logic [4:0]       rd;
+    logic [5:0]       rd;
     logic             fp;
-    logic [2:0]       op;
+    logic [1:0]       op;
     logic             sqrt;
   } meta_t;
   typedef enum logic [2:0] {IDLE, READ, START, SETUP, STEP, FIX, DENORM, DONE} state_e;
@@ -195,7 +194,6 @@ module g_div #(
 
   assign out_valid = state == DONE;
   assign out_fp    = cur.fp;
-  assign out_rm    = cur.op;
   assign out_warp  = cur.warp;
   assign out_mask  = cur.mask;
   assign out_rd    = cur.rd;

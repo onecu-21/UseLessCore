@@ -23,4 +23,5 @@ static void check(unsigned id) {
   }
   result[id] = s == out[y][x];
 }
+OUTPUT(out);
 LAUNCHES = {{init, W * H, 0}, {run, W * H, TIMED}, {check, W * H, CHECK}, {0}};
