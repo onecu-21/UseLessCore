@@ -323,8 +323,8 @@ module p_lsu
     end
   end
   assign known_n      = known_end - sq_head;
-  // For the choice below, the arriving address counts before it is checked.
-  assign known_n_next = known_cnt[sta_try];
+  // The choice below does not wait for the arriving address: it would come too late.
+  assign known_n_next = known_cnt[0];
 
   // What blocks a load may end right now.
   logic [LQ_DEPTH-1:0] unblock;

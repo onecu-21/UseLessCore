@@ -41,6 +41,7 @@
     {"id": "P20", "core": "P-core", "what": "명령 가져오기 32바이트", "state": "done"},
     {"id": "P21", "core": "P-core", "what": "6-wide, 체크포인트를 일찍 비우기", "state": "done"},
     {"id": "E7", "core": "E-core", "what": "효율: 나눗셈기를 곱셈기에 합치기", "state": "done"},
+    {"id": "P22", "core": "P-core", "what": "정수 포트 6개, 코어 전체의 경로 줄이기", "state": "done"},
     {"id": "G1", "core": "GPU", "what": "SIMT 코어: 스레드 64개, RV32IM", "state": "done"},
     {"id": "G2", "core": "GPU", "what": "전용 명령어 집합, 부동소수점, 벡터 엔진 4개", "state": "done"}
   ]

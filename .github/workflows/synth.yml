@@ -58,6 +58,12 @@ jobs:
             /usr/bin/time -f "%e s, %M KB at the peak of one process" \
               make -C sim "$TARGET" SV2V=/w/tools-ci/sv2v LIBERTY=/w/tools-ci/nangate45.lib
           ' 2>&1 | tee result.txt
+      - name: Names of the registers
+        if: startsWith(matrix.target, 'timing_')
+        run: |
+          for f in build/synth/*_names.blif; do
+            awk '/^\.(subckt|gate|latch)/{q="";if($2~/DFF|DLATCH/)for(i=3;i<=NF;i++)if($i~/^Q=/)q=substr($i,3)} /^\.cname/{if(q!="")print $2,q;q=""}' "$f" > "${f%_names.blif}_ff.txt"
+          done
       - name: Summary
         if: always()
         run: |
@@ -69,4 +75,6 @@ jobs:
           path: |
             result.txt
             build/synth/*.log
+            build/synth/*_mapped.blif
+            build/synth/*_ff.txt
           retention-days: 30

@@ -3,7 +3,7 @@
 //   fetch     p_fetch + instruction cache, into a buffer
 //   decode    p_decode, into the uop queue
 //   dispatch  p_rename; reserves ROB, issue queue and load/store queue entries
-//   issue     p_iq: four integer ports, two for loads, one for stores, two for
+//   issue     p_iq: six integer ports, two for loads, one for stores, two for
 //             floating point
 //   read      physical registers, with bypass from the integer ports
 //   execute   ALUs, branches (ports 0 and 3), CSRs (port 0), multiply and divide
@@ -66,8 +66,8 @@ module p_core
   redirect_t flush_to, d_redirect_to;
 
   priv_e prv, data_prv;
-  logic tvm, tw, tsr, irq_valid, wfi_wake;
-  logic [3:0] irq_cause;
+  logic tvm, tw, tsr, irq_now, irq_valid, wfi_wake;
+  logic [3:0] irq_cause_now, irq_cause;
   pmp_t [PMP_ENTRIES-1:0] pmp;
   rob_id_t rob_head, rob_tail, rob_count;
 
@@ -287,6 +287,14 @@ module p_core
 
   // A WFI that already sleeps completes first, so that the interrupt returns
   // to the instruction after it.
+  // One cycle late. What it depends on in the core changes only while a system
+  // instruction runs alone, two cycles before the next one can be dispatched, or
+  // with a flush.
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) irq_valid <= 1'b0;
+    else irq_valid <= irq_now;
+  end
+  always_ff @(posedge clk) irq_cause <= irq_cause_now;
   assign irq_go = irq_valid && !wfi_wait;
   always_comb begin
     for (int i = 0; i < DW; i++) u[i] = uq_data[i].u;
@@ -453,38 +461,54 @@ module p_core
   logic md_next_valid, div_busy, div_unit_busy;
   preg_t md_next_pdst;
 
-  // Two integer queues. Queue 0 feeds ports 0 and 2, queue 1 ports 3 and 1 with the
-  // multiplier. Instructions alternate, and go to the emptier queue if the two
-  // differ much.
-  logic [1:0] iq_room;
-  logic [1:0][$clog2(IQ_INT+1)-1:0] iq_used;
-  logic [1:0] iq_long;  // this queue holds many more than the other
-  logic iq_turn, iq_turn_n;
-  logic [DW-1:0] to_q1;
+  // Integer queues with two ports each: queue 0 feeds ports 0 and 2, queue 1 ports
+  // 3 and 1 with the multiplier, queue 2 ports 4 and 5. Instructions take turns, but
+  // pass over a queue that holds many more than another one. Only the first two
+  // take branches.
+  typedef logic [$clog2(IQS)-1:0] qsel_t;
+  logic [IQS-1:0] iq_room;
+  logic [IQS-1:0][$clog2(IQ_INT+1)-1:0] iq_used;
+  logic [IQS-1:0] iq_long, iq_long_n;
+  logic iq_alt;
+  qsel_t iq_turn, iq_turn_n;
+  qsel_t [DW-1:0] to_q;
+  function automatic qsel_t iq_next(input qsel_t q);
+    return 32'(q) == IQS - 1 ? '0 : q + 1'b1;
+  endfunction
   assign iqi_room = iq_room == '1;
   always_comb begin
     iq_turn_n = iq_turn;
     for (int i = 0; i < DW; i++) begin
-      to_q1[i] = iq_long[0] || (iq_turn_n && !iq_long[1]);
-      if (has_ck[i]) to_q1[i] = iq_turn_n;
-      if (u[i].dec.csr) to_q1[i] = 1'b0;
-      if (u[i].dec.mul || u[i].dec.div) to_q1[i] = 1'b1;
-      if (is_int[i]) iq_turn_n = !to_q1[i];
+      to_q[i] = iq_turn_n;
+      for (int k = 1; k < IQS; k++) if (iq_long[to_q[i]]) to_q[i] = iq_next(to_q[i]);
+      if (has_ck[i] || u[i].dec.jal) to_q[i] = iq_turn_n > qsel_t'(1) ? qsel_t'(iq_alt) : iq_turn_n;
+      if (u[i].dec.csr) to_q[i] = '0;
+      if (u[i].dec.mul || u[i].dec.div) to_q[i] = qsel_t'(1);
+      if (is_int[i]) iq_turn_n = iq_next(to_q[i]);
     end
+  end
+  always_comb begin
+    iq_long_n = '0;
+    for (int q = 0; q < IQS; q++)
+      for (int o = 0; o < IQS; o++)
+        if ({1'b0, iq_used[q]} > {1'b0, iq_used[o]} + ($clog2(IQ_INT + 1) + 1)'(4)) iq_long_n[q] = 1'b1;
   end
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       iq_long <= '0;
-      iq_turn <= 1'b0;
+      iq_turn <= '0;
+      iq_alt  <= 1'b0;
     end else begin
-      iq_long[0] <= iq_used[0] > iq_used[1] + ($clog2(IQ_INT + 1))'(4);
-      iq_long[1] <= iq_used[1] > iq_used[0] + ($clog2(IQ_INT + 1))'(4);
-      iq_turn    <= iq_turn_n;
+      iq_long <= iq_long_n;
+      iq_turn <= iq_turn_n;
+      iq_alt  <= !iq_alt;
     end
   end
-  for (genvar q = 0; q < 2; q++) begin : g_iq_int
-    localparam int unsigned P0 = q == 0 ? 0 : 3;
-    localparam int unsigned P1 = q == 0 ? 2 : 1;
+  for (genvar q = 0; q < IQS; q++) begin : g_iq_int
+    localparam int unsigned P0 = q == 0 ? 0 : q == 1 ? 3 : 2 * q;
+    localparam int unsigned P1 = q == 0 ? 2 : q == 1 ? 1 : 2 * q + 1;
+    logic [DW-1:0] mine;
+    always_comb for (int i = 0; i < DW; i++) mine[i] = go[i] && is_int[i] && to_q[i] == qsel_t'(q);
     logic [1:0] v;
     iq_tag_t [1:0] t;
     int_op_t [1:0] o;
@@ -493,7 +517,7 @@ module p_core
     ) u_iq (
         .clk, .rst_n, .flush, .rob_head, .room(iq_room[q]), .used(iq_used[q]),
         .port1_booked(q == 1 && md_next_valid), .div_busy, .hold('0),
-        .enq_valid(go & is_int & (q == 1 ? to_q1 : ~to_q1)), .enq_tag(q_tag), .enq_payload(q_int),
+        .enq_valid(mine), .enq_tag(q_tag), .enq_payload(q_int),
         .wake_valid, .wake_preg, .cancel(ld_cancel), .cancel_preg(ld_cancel_preg),
         .iss_valid(v), .iss_tag(t), .iss_payload(o)
     );
@@ -691,7 +715,11 @@ module p_core
     assign fp_live[f] = fp_valid[f] && !killed(flush, fp_tag[f].rob, rob_head);
   end
   // Only port 0 divides.
-  assign fdiv_busy = fdiv_unit_busy != '0 || (rf_valid[0] && rf_tag[0].div) || (xf_valid[0] && xf_tag[0].div);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) fdiv_busy <= 1'b0;
+    else fdiv_busy <= fdiv_unit_busy != '0 || (if_valid[0] && if_tag[0].div) || (rf_valid[0] && rf_tag[0].div)
+                   || (xf_valid[0] && xf_tag[0].div);
+  end
 
   // --------------------------------------------------------- integer execute
   logic [MP-1:0][63:0] x_alu;
@@ -726,7 +754,7 @@ module p_core
   logic csr_illegal, csr_go, csr_no_write;
   logic [63:0] csr_rdata, csr_wdata;
   for (genvar k = 0; k < BPORTS; k++) begin : g_branch
-    localparam int unsigned P = k == 0 ? 0 : MP - k;
+    localparam int unsigned P = k == 0 ? 0 : 3;
     assign b[k]      = x_int[P].u;
     assign b_live[k] = x_live[P];
     assign b_rob[k]  = x_tag[P].rob;
@@ -759,7 +787,7 @@ module p_core
     e_tag   = x_tag[MP-1:0];
     e_res   = x_alu;
     for (int k = 0; k < BPORTS; k++)
-      if (b[k].dec.jal || b[k].dec.jalr) e_res[k==0?0 : MP-k] = link[k];
+      if (b[k].dec.jal || b[k].dec.jalr) e_res[k == 0 ? 0 : 3] = link[k];
     if (b[0].dec.csr) e_res[0] = csr_rdata;
     if (x_tag[1].late) e_valid[1] = 1'b0;
     if (md_valid) begin
@@ -778,7 +806,11 @@ module p_core
       .res_valid(md_valid), .res_tag(md_tag), .res_data(md_data)
   );
   // Includes a divide that has issued but not reached the unit yet
-  assign div_busy = div_unit_busy || (r_valid[1] && r_tag[1].div) || (x_valid[1] && x_tag[1].div);
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) div_busy <= 1'b0;
+    else div_busy <= div_unit_busy || (ii_valid[1] && ii_tag[1].div) || (r_valid[1] && r_tag[1].div)
+                  || (x_valid[1] && x_tag[1].div);
+  end
 
   // The oldest mispredicted branch counts.
   br_t [BPORTS-1:0] br_n;
@@ -1137,7 +1169,7 @@ module p_core
       .fflags_set(c_flags), .fs_dirty(c_fs_dirty), .fs_off, .frm,
       .trap_vector, .mepc, .sepc,
       .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
-      .irq_valid, .irq_cause, .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr,
+      .irq_valid(irq_now), .irq_cause(irq_cause_now), .wfi_wake, .prv, .data_prv, .sum, .mxr, .sv39, .satp_ppn, .tvm, .tw, .tsr,
       .rvc_en, .pmp
   );
 
