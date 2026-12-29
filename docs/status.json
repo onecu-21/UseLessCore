@@ -45,6 +45,7 @@
     {"id": "G1", "core": "GPU", "what": "SIMT 코어: 스레드 64개, RV32IM", "state": "done"},
     {"id": "G2", "core": "GPU", "what": "전용 명령어 집합, 부동소수점, 벡터 엔진 4개", "state": "done"},
     {"id": "G3", "core": "GPU", "what": "셰이더 컴파일러: GLSL과 SPIR-V의 일부", "state": "done"},
-    {"id": "S1", "core": "SoC", "what": "나눠 쓰는 L2: 뱅크, 크로스바, 디렉터리, 원자 연산", "state": "done"}
+    {"id": "S1", "core": "SoC", "what": "나눠 쓰는 L2: 뱅크, 크로스바, 디렉터리, 원자 연산", "state": "done"},
+    {"id": "S2", "core": "SoC", "what": "P-core 2개와 E-core 4개: 일관된 메모리", "state": "done"}
   ]
 }
