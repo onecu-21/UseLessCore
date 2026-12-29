@@ -150,8 +150,8 @@ static const struct {
 
 // The variables of BATCH runs are set up together. Then every run starts at its own
 // time, for all harts see the same clock.
-#define BATCH 16
-#define SLOT 320
+#define BATCH 32
+#define SLOT 240
 static LINE vu64 mem[HARTS][BATCH][3][8];
 static LINE res_t res[HARTS][BATCH];
 static LINE uint64_t count[HARTS][TESTS];  // by group
@@ -167,12 +167,12 @@ static inline uint64_t now(void) {
 // Lines of a run: neighbours, or in the same bank, or with other variables in between
 static vu64 *place(int group, int run, int var, uint32_t c) {
   int word = c & 3, line = c & 4 ? var * BATCH + run : run * 3 + var;
-  if (c & 8) line = (line * 8 + line / 6) % (3 * BATCH);
+  if (c & 8) line = (line * 8 + line / (3 * BATCH / 8)) % (3 * BATCH);
   return &mem[group][0][0][0] + 8 * line + word;
 }
 
 int main(int hart) {
-  uint64_t warm = 0;
+  uint64_t warm = 0, late = 0;
   for (unsigned t = 0; t < TESTS; t++) {
     int n = tests[t].threads;
     uint32_t common = 0x12345 + 77 * t, own = 0x777 + 991 * hart + t;
@@ -205,7 +205,8 @@ int main(int hart) {
         for (int v = 0; v < 3; v++) var[v] = place(group, i, v, c);
         for (int v = 0; v < 3; v++) if (o >> v & 1) warm += *var[v];
         FENCE(rw, rw);
-        uint64_t go = at + 160 + (o >> 8 & (o & 0x8000 ? 15 : 63));
+        late += now() > at + 120;
+        uint64_t go = at + 120 + (o >> 8 & ((4 << (o >> 14 & 3)) - 1));  // up to 3, 7, 15 or 31 cycles apart
         while (now() < go) {
         }
         if (plays) {
@@ -239,6 +240,7 @@ int main(int hart) {
       number((ROUNDS + BATCH - 1) / BATCH * BATCH * (HARTS / tests[t].threads));
       put('\n');
     }
+    print("late starts of hart 0: "), number(late), put('\n');
     finish(bad ? 3 : 1);
   }
   return warm;
