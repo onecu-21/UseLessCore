@@ -6,7 +6,7 @@ package p_pkg;
   import rv_pkg::*;
 
   localparam int unsigned DW         = 4;   // instructions decoded, renamed and committed per cycle
-  localparam int unsigned FETCH_W    = 8;   // parcels (2 bytes) in a fetched block, 4 or 8
+  localparam int unsigned FETCH_W    = 16;  // parcels (2 bytes) in a fetched block, 4 to 16
   localparam int unsigned IPORTS     = 4;   // integer issue ports: two queues with two each
   localparam int unsigned BPORTS     = 2;   // of these, for branches: ports 0 and 3
   localparam int unsigned FPORTS     = 1;   // floating-point issue ports
@@ -26,6 +26,7 @@ package p_pkg;
   localparam int unsigned IQ_FP      = 16;
   localparam int unsigned BLKQ_DEPTH = 4;   // fetched blocks that are not cut yet
   localparam int unsigned IBUF_DEPTH = 32;
+  localparam int unsigned IBUF_BLKS  = 8;   // blocks that these come from, power of two
   localparam int unsigned UOPQ_DEPTH = 16;
   localparam int unsigned RAS_DEPTH  = 16;
   localparam int unsigned BTB_SETS   = 256;
@@ -128,6 +129,36 @@ package p_pkg;
     logic [63:1] target;
     bpred_t      bp;
   } block_t;
+
+  // What the instructions of a block have in common
+  typedef struct packed {
+    logic [63:BLK]     block;
+    logic [63:BLK]     before_;     // the block before it
+    logic [63:1]       target;
+    ghr_t              ghr;
+    ras_ptr_t          ras;
+    logic [TAGE_N-1:0] useful;
+  } finfo_t;
+
+  // The rest of finstr_t: what is different for each instruction. One with
+  // `carry` starts in the block before.
+  typedef struct packed {
+    logic [$clog2(IBUF_BLKS)-1:0] blk;
+    logic        carry;
+    slot_t       at;          // its first parcel
+    logic [31:0] instr;
+    logic        rvc;
+    logic [15:0] raw;
+    logic        refetch;
+    logic        err;
+    logic        err_second;
+    logic        page_fault;
+    logic        pred_taken;
+    logic        known;
+    way_t        way;
+    logic [$clog2(BTB_WAYS):0] earlier;
+    dir_t        dir;
+  } fitem_t;
 
   // Instruction with the prediction that was made for it.
   typedef struct packed {

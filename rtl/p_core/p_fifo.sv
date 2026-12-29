@@ -17,7 +17,12 @@ module p_fifo #(
     input  logic [$clog2(OUT+1)-1:0] pop_n,
     output logic [OUT-1:0]           valid,
     output logic [OUT-1:0][W-1:0]    data,
-    output logic                     room        // for IN items
+    output logic                     room,       // for IN items
+
+    // For data that the user keeps elsewhere: the items that may be in `data`
+    // next, before it is known how many are popped, if they are in the FIFO now
+    output logic [2*OUT-1:0]         ahead_valid,
+    output logic [2*OUT-1:0][W-1:0]  ahead
 );
   localparam int unsigned PtrW = $clog2(DEPTH);
   localparam int unsigned InW = $clog2(IN);
@@ -27,22 +32,31 @@ module p_fifo #(
   ptr_t head, tail, at;
   cnt_t count, count_n;
 
-  // The new items without gaps. rank[k] is the number of items up to slot k,
-  // counted in a tree.
+  // The new items without gaps, first in each half of the slots, then those of
+  // the upper half behind those of the lower one.
+  localparam int unsigned HALF = IN / 2;
   logic [InW:0] n;
-  logic [IN-1:0][InW:0] rank;
+  logic [1:0][HALF-1:0][InW:0] rank;  // items up to this slot in its half, counted in a tree
+  logic [1:0][HALF-1:0][W-1:0] part;
   logic [IN-1:0][W-1:0] item;
   logic [IN-1:0][PtrW-1:0] to;
   always_comb begin
-    for (int k = 0; k < IN; k++) rank[k] = (InW + 1)'(push[k]);
-    for (int l = 1; l < IN; l = l * 2)
-      for (int k = 0; k < IN; k++) if ((k & l) != 0) rank[k] = rank[k] + rank[(k&~(l-1))-1];
-    n    = rank[IN-1];
+    part = '0;
+    for (int h = 0; h < 2; h++) begin
+      for (int k = 0; k < HALF; k++) rank[h][k] = (InW + 1)'(push[h*HALF+k]);
+      for (int l = 1; l < HALF; l = l * 2)
+        for (int k = 0; k < HALF; k++) if ((k & l) != 0) rank[h][k] = rank[h][k] + rank[h][(k&~(l-1))-1];
+      for (int j = 0; j < HALF; j++)
+        for (int k = j; k < HALF; k++)
+          if (push[h*HALF+k] && rank[h][k] == (InW + 1)'(j + 1)) part[h][j] = part[h][j] | push_data[h*HALF+k];
+    end
+    n    = rank[0][HALF-1] + rank[1][HALF-1];
     item = '0;
     for (int j = 0; j < IN; j++) begin
       to[j] = tail + ptr_t'(j);
-      for (int k = j; k < IN; k++)
-        if (push[k] && rank[k] == (InW + 1)'(j + 1)) item[j] = item[j] | push_data[k];
+      if (j < HALF) item[j] = part[0][j%HALF];  // zero if there is none
+      for (int m = 0; m <= HALF; m++)
+        if (m <= j && j - m < HALF && rank[0][HALF-1] == (InW + 1)'(m)) item[j] = item[j] | part[1][(j-m)%HALF];
     end
   end
 
@@ -53,6 +67,8 @@ module p_fifo #(
     for (int i = 0; i < 2 * OUT; i++) begin
       at      = head + ptr_t'(i);
       next[i] = mem[at];
+      ahead[i] = mem[at];
+      ahead_valid[i] = cnt_t'(i) < count;
       for (int k = 0; k <= i && k < IN; k++) if (cnt_t'(i) == count + cnt_t'(k)) next[i] = item[k];
     end
   end

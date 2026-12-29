@@ -84,7 +84,8 @@ module p_core
   logic [FETCH_W-1:0] f_push;
   logic [DW-1:0] ib_valid, uq_push, uq_valid;
   logic [$clog2(DW+1)-1:0] ib_pop, uq_pop;
-  finstr_t [FETCH_W-1:0] f_data;
+  fitem_t [FETCH_W-1:0] f_data;
+  finfo_t f_info;
   finstr_t [DW-1:0] ib_data;
   block_t f_block;
   logic f_valid, ib_room, rvc_en;
@@ -220,7 +221,7 @@ module p_core
 
   p_align u_align (
       .clk, .rst_n, .flush(fe_redirect), .rvc_en, .in_valid(f_valid), .in(f_block),
-      .count(blkq_count), .out_room(ib_room), .push(f_push), .out(f_data)
+      .count(blkq_count), .out_room(ib_room), .push(f_push), .out(f_data), .out_info(f_info)
   );
 
   logic ic_wr_idle, ic_m_we;
@@ -239,10 +240,8 @@ module p_core
       .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
   );
 
-  p_fifo #(
-      .W($bits(finstr_t)), .DEPTH(IBUF_DEPTH), .IN(FETCH_W), .OUT(DW)
-  ) u_ibuf (
-      .clk, .rst_n, .flush(fe_redirect), .push(f_push), .push_data(f_data),
+  p_ibuf u_ibuf (
+      .clk, .rst_n, .flush(fe_redirect), .push(f_push), .push_item(f_data), .push_info(f_info),
       .pop_n(ib_pop), .valid(ib_valid), .data(ib_data), .room(ib_room)
   );
 
@@ -254,11 +253,16 @@ module p_core
       .redirect(d_redirect), .redirect_to(d_redirect_to), .train(d_train)
   );
 
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [2*DW-1:0] uq_ahead_valid;
+  dop_t [2*DW-1:0] uq_ahead;
+  /* verilator lint_on UNUSEDSIGNAL */
   p_fifo #(
       .W($bits(dop_t)), .DEPTH(UOPQ_DEPTH), .IN(DW), .OUT(DW)
   ) u_uopq (
       .clk, .rst_n, .flush(flush.valid), .push(uq_push), .push_data(d_data),
-      .pop_n(uq_pop), .valid(uq_valid), .data(uq_data), .room(uq_room)
+      .pop_n(uq_pop), .valid(uq_valid), .data(uq_data), .room(uq_room),
+      .ahead_valid(uq_ahead_valid), .ahead(uq_ahead)
   );
 
   // ---------------------------------------------------------------- dispatch

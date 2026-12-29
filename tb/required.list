@@ -204,6 +204,7 @@ dir-p-atomics
 dir-p-branches
 dir-p-dcache
 dir-p-early
+dir-p-jumps
 dir-p-pmp
 dir-p-pmp_busy
 dir-p-sv39
