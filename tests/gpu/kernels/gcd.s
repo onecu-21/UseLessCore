@@ -20,6 +20,6 @@ done:
   st.w r2, [r1+output]
   exit
 .align 64
-launches: .word run, 2048, 1, 0
+launches: .word run, 2048, 1, 0, 0
 .align 64
 output: .space 8192

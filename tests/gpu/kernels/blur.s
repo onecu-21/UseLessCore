@@ -43,7 +43,7 @@ edge:
   st.b  r4, [r1+output]
   exit
 .align 64
-launches: .word init, 15360, 0, run, 15360, 1, 0
+launches: .word init, 15360, 0, 0, run, 15360, 1, 0, 0
 .align 64
 in: .space 15360
 output: .space 15360

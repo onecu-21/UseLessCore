@@ -195,7 +195,7 @@ for _ in range(3):
 out.append("  exit")
 print("\n".join(out))
 print(f"""  .align 64
-launches: .word main, {threads}, 0, main, {r.choice([1, 64, 90])}, 0, 0
+launches: .word main, {threads}, 0, {r.getrandbits(32)}, main, {r.choice([1, 64, 90])}, 0, launches, 0
   .align 256
 shared: .word {', '.join(str(value(r.random() < floats)) for _ in range(64))}
 own: .space {256 * 400}""")

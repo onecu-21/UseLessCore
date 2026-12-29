@@ -32,6 +32,6 @@ done:
   st.b  r6, [r1+output]
   exit
 .align 64
-launches: .word run, 76800, 1, 0
+launches: .word run, 76800, 1, 0, 0
 .align 64
 output: .space 76800

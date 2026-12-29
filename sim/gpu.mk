@@ -36,12 +36,19 @@ $(GPU_SIMS:%=$(GPU_OUT)/%/Vtb_gpu): $(GPU_OUT)/%/Vtb_gpu: $(GPU_RTL) $(ROOT)/tb/
 	@mkdir -p $(@D)
 	verilator $(VFLAGS) -CFLAGS -I$(SOFTFLOAT)/source/include -LDFLAGS $(SOFTFLOAT)/build/Linux-x86_64-GCC/softfloat.a --top-module tb_gpu $(GPU_$*) --Mdir $(@D) $^
 
-.PHONY: gpu gpu_testfloat gpu_kernels gpu_rand gpu_vs_cpu
-gpu: gpu_testfloat gpu_kernels gpu_rand
+.PHONY: gpu gpu_testfloat gpu_kernels gpu_rand gpu_shaders gpu_vs_cpu
+gpu: gpu_testfloat gpu_kernels gpu_rand gpu_shaders
 gpu_kernels: $(GPU_SIMS:%=$(GPU_OUT)/%/Vtb_gpu) $(GPU_KERNELS:%=$(GPU_OUT)/bin/%.gbin) $(GPU_HOST:%=$(GPU_OUT)/want/%)
 	python3 $(GPU_T)/run.py --jobs $(JOBS) --sims '$(GPU_SIMS)' --dir $(GPU_OUT) --programs '$(GPU_KERNELS)'
 gpu_rand: $(GPU_SIMS:%=$(GPU_OUT)/%/Vtb_gpu)
 	python3 $(GPU_T)/run.py --jobs $(JOBS) --sims '$(GPU_SIMS)' --dir $(GPU_OUT) --seeds $(GPU_SEEDS)
+
+# The shader compiler; needs glslangValidator and spirv-opt. The random shaders run on
+# two configurations: the hardware has random tests of its own.
+SHADER_SEEDS ?= 1:300
+gpu_shaders: $(GPU_SIMS:%=$(GPU_OUT)/%/Vtb_gpu) $(GPU_HOST:%=$(GPU_OUT)/want/%)
+	for t in stages misc math kernels; do python3 $(GPU_T)/shaders.py $$t --jobs $(JOBS) --sims '$(GPU_SIMS)' --dir $(GPU_OUT) || exit 1; done
+	python3 $(GPU_T)/shaders.py random --jobs $(JOBS) --sims 'fast small' --dir $(GPU_OUT) --seeds $(SHADER_SEEDS)
 
 $(GPU_HOST:%=$(GPU_OUT)/host/%): $(GPU_OUT)/host/%: $(GPU_T)/kernels/%.c $(GPU_T)/kernels/gpu.h $(GPU_T)/host.c $(BENCH_LIB)
 	@mkdir -p $(@D)

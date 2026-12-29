@@ -45,7 +45,7 @@ loop:
   st.w r7, [r1+output+8]
   exit
 .align 64
-launches: .word init, 1024, 0, run, 256, 1, 0
+launches: .word init, 1024, 0, 0, run, 256, 1, 0, 0
 .align 64
 pos: .space 4096
 output: .space 4096

@@ -105,9 +105,9 @@ main:
   st.w    r2, [r1+output]
   exit
 .align 64
-launches: .word main, 100, 0, 0
+launches: .word main, 100, 0, 0, 0
 .align 64
 output: .space 400
 ```
 
-`#`은 상수, `;`은 주석이다. `launches`는 테스트벤치가 읽는 표로, 시작 주소, 스레드 수, 플래그가 차례로 있고 주소 0에서 끝난다.
+`#`은 상수, `;`은 주석이다. `launches`는 테스트벤치가 읽는 표로, 시작 주소, 스레드 수, 플래그, 스레드에 줄 인자가 차례로 있고 주소 0에서 끝난다.

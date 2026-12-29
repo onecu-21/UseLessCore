@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x = 8) in;
+layout(std430, binding = 0) readonly buffer A { uint a[]; };
+layout(std430, binding = 1) readonly buffer B { uint b[]; };
+layout(std430, binding = 2) buffer Out { uint c[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  c[i] = a[i] + b[i];
+}

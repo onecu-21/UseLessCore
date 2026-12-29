@@ -309,6 +309,7 @@ P17에서 L2와 L3를 넣었다. 코어 바깥의 모듈이고 두 코어가 같
 | P22 | P-core | 정수 포트 6개, 코어 전체의 경로 줄이기 | 246 유지, IPC 증가, P21보다 짧은 경로 |
 | G1 | GPU | SIMT 코어, 스레드 64개, RV32IM. 설계는 [gpu.md](gpu.md) | rv32ui와 rv32um 49개, 기준 모델과 명령마다 일치 |
 | G2 | GPU | 전용 명령어 집합([gpu_isa.md](gpu_isa.md)), 단정밀도 부동소수점, 벡터 엔진 4개가 캐시를 같이 쓰는 코어 | TestFloat, 기준 모델과 명령마다 일치, 커널 결과가 C와 일치 |
+| G3 | GPU | 셰이더 컴파일러: GLSL과 SPIR-V의 일부를 GPU 명령으로. 설계는 [gpu_compiler.md](gpu_compiler.md) | 무작위 셰이더 300개가 C++와 비트까지 일치 |
 
 **RV64I 단계에 최소 M 모드가 들어가는 이유:** `rv64ui-p-*`의 시작 코드가 `mhartid`, `mtvec`, `mepc`, `mstatus`를 쓰고 `mret`으로 테스트에 들어가며, 결과는 `ecall` 트랩으로 보고한다. CSR과 트랩 없이는 RV64I 테스트를 하나도 돌릴 수 없다.
 

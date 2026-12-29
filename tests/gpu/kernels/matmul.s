@@ -34,7 +34,7 @@ loop:
   st.w  r4, [r1+output]
   exit
 .align 64
-launches: .word init, 2304, 0, run, 2304, 1, 0
+launches: .word init, 2304, 0, 0, run, 2304, 1, 0, 0
 .align 64
 a: .space 9216
 b: .space 9216

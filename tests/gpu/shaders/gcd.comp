@@ -1,0 +1,14 @@
+#version 450
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) buffer Out { uint r[]; };
+uint mix32(uint x) {
+  x ^= x >> 15; x *= 0x2c1b3c6du;
+  x ^= x >> 12; x *= 0x297a2d39u;
+  return x ^ (x >> 15);
+}
+void main() {
+  uint id = gl_GlobalInvocationID.x;
+  uint a = mix32(id) >> 8, b = mix32(id + 2048u) >> 8;
+  while (b != 0u) { uint t = a % b; a = b; b = t; }
+  r[id] = a;
+}

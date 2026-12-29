@@ -1,0 +1,10 @@
+#version 450
+// One function of GLSL for many numbers: compiled with -DF=...
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer In { vec2 v[]; };
+layout(std430, binding = 1) writeonly buffer Out { float r[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  float x = v[i].x, y = v[i].y;
+  r[i] = F;
+}

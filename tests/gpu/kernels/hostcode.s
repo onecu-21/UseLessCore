@@ -19,6 +19,6 @@ newcode:
   st.w r4, [r1+result]
   exit
 .align 64
-launches: .word code, 64, 2, code, 65, 10, 0
+launches: .word code, 64, 2, 0, code, 65, 10, 0, 0
 .align 64
 result: .space 260

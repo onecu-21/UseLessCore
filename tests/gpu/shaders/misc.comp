@@ -1,0 +1,127 @@
+#version 450
+// Checks itself: r[] has to be 1 everywhere. The numbers come from a buffer, so that the
+// compiler cannot calculate the results.
+layout(local_size_x = 4, local_size_y = 3, local_size_z = 2) in;
+struct Item { int id; vec3 v; mat2 m; };
+layout(std430, binding = 0) readonly buffer In { float zero, one, two, three; int ten, minus; uint all_ones; int pad; vec4 list[]; };
+layout(std430, binding = 1) writeonly buffer Out { uint r[]; };
+layout(std430, binding = 2, row_major) buffer Rows { mat3x2 rows; Item items[2]; };
+layout(std430, binding = 3) buffer Scratch { Item copies[]; };
+uint at, n = 0u;
+void check(bool ok) { r[at + n++] = uint(ok); }
+bool same(float a, float b) { return abs(a - b) <= 1e-5 * max(1.0, abs(b)); }
+bool same(vec3 a, vec3 b) { return same(a.x, b.x) && same(a.y, b.y) && same(a.z, b.z); }
+const int primes[8] = int[](2, 3, 5, 7, 11, 13, 17, 19);
+void main() {
+  uint size = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;
+  at = 64u * (gl_LocalInvocationIndex + size * (gl_WorkGroupID.x + gl_NumWorkGroups.x * (gl_WorkGroupID.y + gl_NumWorkGroups.y * gl_WorkGroupID.z)));
+  uint me = at / 64u;
+  // Numbers of the threads
+  check(gl_GlobalInvocationID == gl_WorkGroupID * gl_WorkGroupSize + gl_LocalInvocationID);
+  check(gl_LocalInvocationIndex == gl_LocalInvocationID.x + 4u * gl_LocalInvocationID.y + 12u * gl_LocalInvocationID.z);
+  check(gl_GlobalInvocationID[ten - 9] == gl_GlobalInvocationID.y);
+  check(all(lessThan(gl_WorkGroupID, gl_NumWorkGroups)));
+  check(list.length() == 5);
+  check(primes[me & 7u] == (me % 8u == 0u ? 2 : primes[(me & 7u) - 1u] + int[](0, 1, 2, 2, 4, 2, 4, 2)[me & 7u]));
+  // Structures, matrices, and places that depend on the thread
+  Item a;
+  a.id = int(me); a.v = vec3(one, two, three); a.m = mat2(one, two, three, zero);
+  copies[me] = a;
+  Item b[3];
+  b[me % 3u] = copies[me];
+  b[(me + 1u) % 3u].v = vec3(me);
+  check(b[me % 3u] == a);
+  check(b[(me + 1u) % 3u].v.y == float(me));
+  vec4 v = vec4(zero, one, two, three);
+  v[me & 3u] += one;
+  check(v[me & 3u] == float(me & 3u) + 1.0 && v.x + v.y + v.z + v.w == 7.0);
+  mat3x2 m = mat3x2(one, two, three, 4, 5, 6);
+  mat2x3 t = transpose(m);
+  check(t[0] == vec3(1, 3, 5) && t[1] == vec3(2, 4, 6));
+  check(m * vec3(1, zero, two) == vec2(11, 14));
+  check(vec2(one, two) * m == vec3(5, 11, 17));
+  check(m * t == mat2(35, 44, 44, 56));
+  check(outerProduct(vec2(one, two), vec3(1, 2, 3)) == mat3x2(1, 2, 2, 4, 3, 6));
+  check(rows[2] == vec2(3, 6) && rows[int(me % 3u)].y == float(4u + me % 3u));
+  check(items[1].m == mat2(5, 7, 6, 8) && items[1].id == 9 && items[0].v == vec3(1, 2, 3));
+  // Whole numbers
+  uint carry, high, low;
+  check(uaddCarry(all_ones, uint(ten), carry) == 9u && carry == 1u);
+  check(usubBorrow(uint(ten), all_ones, carry) == 11u && carry == 1u);
+  umulExtended(all_ones, all_ones, high, low);
+  check(high == 0xfffffffeu && low == 1u);
+  int ihigh, ilow;
+  imulExtended(minus, ten, ihigh, ilow);
+  check(ihigh == -1 && ilow == -30);
+  check(-minus == 3 && minus / 2 == -1 && (minus >> 1) == -2);
+  check(sign(minus) == -1 && sign(ten) == 1 && sign(ten - 10) == 0);
+  check(findMSB(minus) == 1 && findMSB(ten) == 3 && findMSB(-1 - ten + 10) == -1 && findLSB(ten - 10) == -1);
+  check(clamp(ten, 1, 5) == 5 && clamp(minus, -2, 5) == -2 && clamp(uint(ten), 11u, 20u) == 11u);
+  check(bitfieldExtract(minus, 1, 0) == 0 && bitfieldInsert(all_ones, 0u, 4, 28) == 15u);
+  // Floating point
+  check(isnan(zero / float(ten - 10)) && !isnan(one) && isinf(one / zero) && !isinf(two));
+  float nan = zero / float(ten - 10);
+  check(!(nan < one) && !(nan >= one) && nan != nan && !(nan == nan));
+  float whole;
+  check(modf(two + 0.75, whole) == 0.75 && whole == 2.0);
+  check(modf(-two - 0.75, whole) == -0.75 && whole == -2.0);
+  int e;
+  check(frexp(three * 4.0, e) == 0.75 && e == 4);
+  check(frexp(zero, e) == 0.0 && e == 0);
+  check(frexp(-two * 1e-40, e) < -0.5 && e == -131);
+  check(clamp(three, zero, two) == 2.0 && clamp(-one, zero, two) == 0.0 && step(two, three) == 1.0 && step(two, one) == 0.0);
+  check(same(radians(180.0 * one), 3.14159265) && same(degrees(one), 57.2957795));
+  check(sign(-two) == -1.0 && sign(zero) == 0.0 && fract(-two - 0.25) == 0.75);
+  check(mod(-three, two) == 1.0 && mix(two, three, me > 5u) == (me > 5u ? 3.0 : 2.0));
+  check(notEqual(vec2(one, two), vec2(1, 3)) == bvec2(false, true) && any(bvec2(one > two, two > one)));
+  // Vectors
+  vec3 x = vec3(one, two, three), y = vec3(three, -one, two);
+  check(cross(x, y) == vec3(7, 7, -7) && same(distance(x, y), 3.7416573867) && dot(x, y) == 7.0);
+  check(same(normalize(x), x / length(x)) && same(length(-three), 3.0) && same(distance(three, one), 2.0));
+  check(faceforward(x, y, x) == -x && faceforward(x, y, -x) == x);
+  check(reflect(vec3(one, -one, zero), vec3(zero, one, zero)) == vec3(1, 1, 0));
+  vec3 f = refract(normalize(vec3(one, -one, zero)), vec3(zero, one, zero), 0.5);
+  check(same(f, vec3(0.35355339, -0.93541435, 0)));
+  check(refract(normalize(vec3(three, -one, zero)), vec3(zero, one, zero), two) == vec3(0));
+  check(same(determinant(mat2(one, two, three, 4)), -2.0) && same(determinant(mat4(two, 0, 0, 1, 0, three, 0, 0, 0, 0, one, 0, 1, 0, 0, one)), 3.0));
+  mat4 k = mat4(two, 0, 0, 1, 0, three, 1, 0, 0, 0, one, 0, 1, 0, 0, three);
+  mat4 u = k * inverse(k);
+  check(same(u[0].xyz, vec3(1, 0, 0)) && same(u[1].xyz, vec3(0, 1, 0)) && same(u[2].xyz, vec3(0, 0, 1)) && same(u[3].w, 1.0));
+  // Packing
+  uint p = packSnorm4x8(vec4(-one, one, zero, two));
+  check(p == 0x7f007f81u && unpackSnorm4x8(p) == vec4(-1, 1, 0, 1) && unpackSnorm4x8(0x80u * uint(one)).x == -1.0);
+  check(packUnorm2x16(vec2(one, zero)) == 0xffffu && unpackUnorm2x16(0xffff0000u * uint(one)) == vec2(0, 1));
+  check(packSnorm2x16(vec2(-one, one)) == 0x7fff8001u && unpackSnorm2x16(0x7fff8001u * uint(one)) == vec2(-1, 1));
+  check(unpackUnorm4x8(0xff000000u * uint(one)) == vec4(0, 0, 0, 1));
+  // Two conditions in one, and the second one again
+  float g = float(me);
+  bool both = all(lessThan(vec2(g, two), vec2(one, g)));
+  check((both ? 1 : 2) + (two < g ? 10 : 20) == (me > 2u ? 12 : 22));
+  // A choice in a short block that only some threads go through
+  copies[me].id = 7;
+  if ((me & 1u) != 0u) copies[me].id = me > 90u ? 5 : 6;
+  check(copies[me].id == ((me & 1u) == 0u ? 7 : me > 90u ? 5 : 6));
+  // Not fused if precise: the product is rounded
+  float w = one + float(ten + 6) / 131072.0;
+  precise float square = w * w;
+  check(square - (1.0 + 2.0 * 16.0 / 131072.0) == 0.0);
+  // An array that starts with constants and changes later
+  int table[4] = int[](4, 5, 6, 7);
+  table[me & 3u] = ten;
+  check(table[(me + 1u) & 3u] == 4 + int((me + 1u) & 3u) && table[(me + uint(ten - 10)) & 3u] == 10);
+  // Ways through the program
+  int s = 0;
+  for (int i = 0; i < ten; i++) {
+    switch (i & 3) {
+      case 0: s += 1;
+      case 1: s += 10; break;
+      case 2: if (i > 5) continue; s += 100; break;
+      default: s += 1000;
+    }
+    if (s > 2000 && me % 2u == 0u) break;
+    s += 100000;
+  }
+  check(s == (me % 2u == 0u ? 100021 : 902163));
+  check(n == 54u);
+  while (n < 64u) check(true);
+}

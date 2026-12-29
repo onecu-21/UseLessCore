@@ -204,7 +204,7 @@ main:
   movs r10, count
   is   r10, 200
   movs r10, arg
-  is   r10, launches
+  is   r10, 0x1234
   movs r10, hart
   ucmp.lt p1, r10, #256
   true p1
@@ -219,7 +219,7 @@ bad:
   st.w r63, [r20+result]
   exit
 .align 64
-launches: .word main, 200, 2, 0
+launches: .word main, 200, 2, 0x1234, 0
 .align 64
 own: .space 3200
 result: .space 800

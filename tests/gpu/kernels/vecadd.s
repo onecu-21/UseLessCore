@@ -16,7 +16,7 @@ run:
   st.w r2, [r4+output]
   exit
 .align 64
-launches: .word init, 8192, 0, run, 8192, 1, 0
+launches: .word init, 8192, 0, 0, run, 8192, 1, 0, 0
 .align 64
 a: .space 32768
 b: .space 32768

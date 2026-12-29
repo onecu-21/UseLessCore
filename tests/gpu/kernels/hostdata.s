@@ -14,7 +14,7 @@ both:
   st.w r3, [r1+result]
   exit
 .align 64
-launches: .word old, 512, 6, new, 512, 6, 0
+launches: .word old, 512, 6, 0, new, 512, 6, 0, 0
 .align 64
 host: .space 2048
 result: .space 2048

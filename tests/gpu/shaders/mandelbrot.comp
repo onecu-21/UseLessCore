@@ -1,0 +1,20 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 1) in;
+layout(std430, binding = 0) buffer Image { uint image[]; };
+int steps(ivec2 p) {  // fixed point with 13 bits after the point
+  int cr = p.x * 76 - 18000, ci = p.y * 85 - 10200, x = 0, y = 0, n = 0;
+  while (n < 64) {
+    int xx = x * x >> 13, yy = y * y >> 13;
+    if (xx + yy > 4 * 8192) break;
+    y = (x * y >> 12) + ci;
+    x = xx - yy + cr;
+    n++;
+  }
+  return n;
+}
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(4, 1);
+  uint r = 0u;
+  for (int k = 0; k < 4; k++) r |= uint(steps(p + ivec2(k, 0))) << (8 * k);
+  image[(p.y * 320 + p.x) >> 2] = r;
+}

@@ -1,0 +1,23 @@
+#version 450
+// Bytes are packed in words, because GLSL has no smaller type: a thread writes four pixels.
+layout(local_size_x = 8, local_size_y = 1) in;
+layout(std430, binding = 0) readonly buffer In { uint src[]; };
+layout(std430, binding = 1) writeonly buffer Out { uint dst[]; };
+const ivec2 SIZE = ivec2(160, 96);
+uint pixel(ivec2 p) {
+  int i = p.y * SIZE.x + p.x;
+  return bitfieldExtract(src[i >> 2], (i & 3) * 8, 8);
+}
+uint mean(ivec2 p) {
+  if (p.x == 0 || p.y == 0 || p.x == SIZE.x - 1 || p.y == SIZE.y - 1) return pixel(p);
+  uint s = 0u;
+  for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++) s += pixel(p + ivec2(x, y));
+  return s / 9u;
+}
+void main() {
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(4, 1);
+  uint r = 0u;
+  for (int k = 0; k < 4; k++) r |= mean(p + ivec2(k, 0)) << (8 * k);
+  dst[(p.y * SIZE.x + p.x) >> 2] = r;
+}

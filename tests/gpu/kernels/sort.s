@@ -37,6 +37,6 @@ place:
   (p1) br outer
   exit
 .align 64
-launches: .word init, 512, 0, run, 512, 1, 0
+launches: .word init, 512, 0, 0, run, 512, 1, 0, 0
 .align 64
 output: .space 65536
