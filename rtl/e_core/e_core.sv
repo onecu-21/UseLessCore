@@ -27,6 +27,7 @@ module e_core
     parameter logic [63:0] IO_SIZE  = 64'h1_0000,
     parameter int unsigned ITLB_DEPTH = 8,
     parameter int unsigned DTLB_DEPTH = 8,
+    parameter int unsigned GRAINS = 2,  // PMP answers that the fetch keeps, power of two
     parameter int unsigned ICACHE_WAYS = 2,  // of 4 KiB
     parameter int unsigned DCACHE_WAYS = 2
 ) (
@@ -86,7 +87,7 @@ module e_core
     dec_t        dec;
   } uop_t;
 
-  logic x_valid, m_valid, w_valid, m_commit, lsu_idle;
+  logic x_valid, m_valid, w_valid, m_is_mem, m_commit, lsu_idle;
   uop_t x, m;
 
   logic x_fire, d_fire, m_done, d_redirect, x_redirect, m_redirect, redirect;
@@ -100,6 +101,18 @@ module e_core
   logic [2:0] frm;
   pmp_t [PMP_ENTRIES-1:0] pmp;
 
+  // ----------------------------------------------------------- PMP checker
+  // One for all. The walker goes first, for the load or store in M may be waiting
+  // for it, and the instruction fetch last. It needs a check only when it enters
+  // another 64-byte grain: the answers for the last ones are kept until a trap, a
+  // return or a write to the PMP registers, all of which redirect from M.
+  logic w_pmp, d_pmp, f_pmp, pmp_ok, f_grain_hit, f_grain_ans, f_grain_we;
+  logic [55:6] d_pmp_lo;
+  logic [11:6] d_pmp_hi;
+  logic [GRAINS-1:0] f_grain_valid, f_grain_ok;
+  logic [GRAINS-1:0][55:6] f_grain;
+  logic [$clog2(GRAINS)-1:0] f_grain_next;
+
   // -------------------------------------------------------- page table walker
   logic f_walk, d_walk, f_walked, d_walked, walk_pf, walk_af;
   logic [38:12] d_walk_vpn;
@@ -109,7 +122,8 @@ module e_core
   rv_ptw #(
       .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE)
   ) u_ptw (
-      .clk, .rst_n, .flush(tlb_flush), .root(satp_ppn), .pmp,
+      .clk, .rst_n, .flush(tlb_flush), .root(satp_ppn),
+      .pmp_req(w_pmp), .pmp_ok,
       .i_req(f_walk), .i_vpn(f_va[38:12]), .d_req(d_walk), .d_vpn(d_walk_vpn),
       .i_done(f_walked), .d_done(d_walked), .ent(walk_ent), .page_fault(walk_pf),
       .access_fault(walk_af),
@@ -121,7 +135,7 @@ module e_core
   // The address is translated and checked in the cycle of the request, which
   // waits for a TLB miss. The result of a walk that ends in a fault is kept
   // until the next redirect.
-  logic f_req, f_xlate, f_hit, f_perm, f_known, f_canonical, f_pf, f_pmp_ok, f_bad;
+  logic f_req, f_xlate, f_hit, f_perm, f_known, f_checked, f_canonical, f_pf, f_pmp_ok, f_bad;
   logic f_wf_valid, f_wf_pf, f_wf_hit;
   logic [38:12] f_wf_vpn;
   logic [55:12] f_ppn;
@@ -137,16 +151,49 @@ module e_core
       .s_mode(prv == PRV_S), .sum, .mxr, .hit(f_hit), .fault(f_perm), .ppn(f_ppn),
       .fill(f_walked && !walk_pf && !walk_af), .fill_ent(walk_ent)
   );
-  rv_pmp u_fetch_pmp (
-      .pmp, .lo(f_pa[55:6]), .hi(f_pa[55:6]), .r(1'b0), .w(1'b0), .x(1'b1),
-      .m_mode(prv == PRV_M), .ok(f_pmp_ok)
+  assign d_pmp = m_is_mem && !w_pmp;
+  assign f_pmp = !m_is_mem && !w_pmp;
+  rv_pmp u_pmp (
+      .pmp, .lo(w_pmp ? w_req_addr[55:6] : m_is_mem ? d_pmp_lo : f_pa[55:6]),
+      .hi(w_pmp ? w_req_addr[11:6] : m_is_mem ? d_pmp_hi : f_pa[11:6]),
+      .r(w_pmp || (d_pmp && !m.dec.store)), .w(d_pmp && m.dec.store), .x(f_pmp),
+      .m_mode(!w_pmp && (m_is_mem ? data_prv : prv) == PRV_M), .ok(pmp_ok)
   );
+  always_comb begin
+    f_grain_hit = 1'b0;
+    f_grain_ans = 1'b0;
+    for (int i = 0; i < GRAINS; i++) begin
+      if (f_grain_valid[i] && f_grain[i] == f_pa[55:6]) begin
+        f_grain_hit = 1'b1;
+        f_grain_ans = f_grain_ans | f_grain_ok[i];
+      end
+    end
+  end
+  assign f_pmp_ok   = f_grain_hit ? f_grain_ans : pmp_ok;
+  assign f_checked  = f_known && (f_grain_hit || f_pmp);
+  assign f_grain_we = f_pmp && f_req && f_known && !f_grain_hit;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      f_grain_valid <= '0;
+      f_grain_next  <= '0;
+    end else if (m_redirect) f_grain_valid <= '0;
+    else if (f_grain_we) begin
+      f_grain_valid[f_grain_next] <= 1'b1;
+      f_grain_next                <= f_grain_next + 1'b1;
+    end
+  end
+  always_ff @(posedge clk) begin
+    if (f_grain_we) begin
+      f_grain[f_grain_next]    <= f_pa[55:6];
+      f_grain_ok[f_grain_next] <= pmp_ok;
+    end
+  end
   assign f_canonical = f_va[63:38] == '0 || f_va[63:38] == '1;
   assign f_wf_hit    = f_wf_valid && f_wf_vpn == f_va[38:12];
   assign f_known     = !f_xlate || !f_canonical || f_hit || f_wf_hit;
   assign f_pf        = f_xlate && (!f_canonical || (f_hit ? f_perm : f_wf_pf));
   assign f_pa        = f_xlate ? {8'b0, f_ppn, f_va[11:0]} : f_va;
-  assign f_bad       = f_known && (f_pf || (f_xlate && !f_hit) || !f_pmp_ok
+  assign f_bad       = f_checked && (f_pf || (f_xlate && !f_hit) || !f_pmp_ok
                                    || !in_region(f_pa, RAM_BASE, RAM_SIZE));
   assign f_walk      = f_req && !f_known;
 
@@ -159,7 +206,7 @@ module e_core
       .WAYS(ICACHE_WAYS)
   ) u_icache (
       .clk, .rst_n, .inval(m_commit && m.dec.fence_i), .wr_idle(ic_idle),
-      .req_valid(f_req && f_known && !f_bad), .req_ready(ic_ready), .req_we(1'b0), .req_unc(1'b0),
+      .req_valid(f_req && f_checked && !f_bad), .req_ready(ic_ready), .req_we(1'b0), .req_unc(1'b0),
       .req_err(1'b0), .req_addr(f_pa), .req_wdata('0), .req_wstrb('0),
       .rsp_valid(ic_valid), .rsp_rdata(ic_rdata), .rsp_err(ic_err),
       .m_req_valid(i_req_valid), .m_req_ready(i_req_ready), .m_req_we(i_m_we),
@@ -196,7 +243,7 @@ module e_core
   ) u_fetch (
       .clk, .rst_n, .redirect,
       .redirect_pc(m_redirect ? m_target : x_redirect ? x_target : d_target), .rvc_en,
-      .req_valid(f_req), .req_ready(ic_ready && f_known), .req_addr(f_va), .req_bad(f_bad),
+      .req_valid(f_req), .req_ready(ic_ready && f_checked), .req_addr(f_va), .req_bad(f_bad),
       .req_page_fault(f_pf), .rsp_valid(ic_valid), .rsp_rdata(ic_rdata),
       .out_valid(f_valid), .out_ready(d_fire), .out_pc(f_pc), .out_instr(f_instr), .out_rvc(f_rvc),
       .out_err(f_err), .out_err_second(f_err_second), .out_page_fault(f_page_fault)
@@ -253,7 +300,7 @@ module e_core
   logic x_err, x_err_second, x_page_fault, x_pred;
   logic [63:0] x_rs1_q, x_rs2_q, x_rs3_q, x_rs1_w, x_rs2_w, x_rs3_w, x_rs1, x_rs2, x_rs3;
   logic x_m_hit1, x_m_hit2, x_m_hit3, x_w_hit1, x_w_hit2, x_w_hit3;
-  logic x_long, m_result_ready, x_hazard, fdiv_busy, x_cond, x_taken, x_exc, x_sys_bad;
+  logic x_long, x_only_data, m_result_ready, x_hazard, fdiv_busy, x_cond, x_taken, x_exc, x_sys_bad;
   logic [63:0] x_opa, x_opb, x_alu, x_tval, x_sum, x_jump, m_result;
   reg_t x_r1, x_r2, x_r3, m_rd;
   logic [3:0] x_cause;
@@ -273,11 +320,13 @@ module e_core
   assign x_w_hit1       = w_valid && w_rd == x_r1;
   assign x_w_hit2       = w_valid && w_rd == x_r2;
   assign x_w_hit3       = w_valid && w_rd == x_r3;
+  // The data of a store only has to reach a register, like that of the load in W.
+  assign x_only_data    = x.dec.store && late_valid;
   // Long operations cannot be held at their end, so they do not start while a
   // load may still be waiting for its data.
   assign x_long         = x.dec.mul || x.dec.div || x.dec.fp;
   assign x_hazard       = ((x_m_hit1 || x_m_hit2) && !m_result_ready) || x_m_hit3
-                       || (w_load && ((x.dec.use_rs1 && x_w_hit1) || (x.dec.use_rs2 && x_w_hit2)
+                       || (w_load && ((x.dec.use_rs1 && x_w_hit1) || (x.dec.use_rs2 && x_w_hit2 && !x_only_data)
                                       || (x.dec.use_rs3 && x_w_hit3)))
                        || (x_long && ((m_valid && m.dec.load) || w_stall))
                        || (m_valid && m.dec.csr) || (x.dec.fp_div && fdiv_busy);
@@ -349,7 +398,7 @@ module e_core
   assign x_redirect = x_fire && x_taken != x_pred;
 
   // ------------------------------------------------------------------- memory
-  logic m_exc, m_intr, m_is_mem, m_resync, lsu_done, lsu_err, lsu_pf, lsu_late;
+  logic m_exc, m_intr, m_resync, lsu_done, lsu_err, lsu_pf, lsu_late;
   logic csr_illegal, csr_go, csr_no_write, m_trap;
   logic [63:0] m_tval, m_wdata, m_next, lsu_rdata, lsu_err_addr, csr_rdata, trap_vector, mepc, sepc;
   logic [63:0] trap_tval, m_data;
@@ -367,7 +416,8 @@ module e_core
       .fp(m.dec.rd_f), .funct5(m.instr[31:27]), .funct3(m.instr[14:12]), .addr(m_result),
       .wdata(m_wdata), .done(lsu_done), .rdata(lsu_rdata), .err(lsu_err), .page_fault(lsu_pf),
       .err_addr(lsu_err_addr), .late(lsu_late), .late_valid, .late_data,
-      .xlate(sv39 && data_prv != PRV_M), .prv(data_prv), .sum, .mxr, .pmp, .tlb_flush,
+      .xlate(sv39 && data_prv != PRV_M), .prv(data_prv), .sum, .mxr, .tlb_flush,
+      .pmp_lo(d_pmp_lo), .pmp_hi(d_pmp_hi), .pmp_ok, .pmp_busy(w_pmp),
       .walk(d_walk), .walk_vpn(d_walk_vpn), .walked(d_walked), .walk_ent, .walk_pf, .walk_af,
       .req_valid(dc_req), .req_ready(dc_ready), .req_we(dc_we), .req_unc(dc_unc), .req_addr(dc_addr),
       .req_wdata(dc_wdata), .req_wstrb(dc_wstrb), .rsp_valid(dc_valid), .rsp_rdata(dc_rdata)
@@ -533,7 +583,7 @@ module e_core
       m_next   <= x_link;
       m_result <= x.dec.jal || x.dec.jalr ? x_link : x_alu;
       if (x.dec.csr) m_wdata <= x.instr[14] ? {59'b0, x.instr[19:15]} : x_rs1;
-      else m_wdata <= x_rs2;
+      else m_wdata <= x_m_hit2 ? m_result : x_rs2_w;
     end
 
     if (!w_stall) begin

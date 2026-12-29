@@ -5,6 +5,9 @@
 // A result is announced with `done` for one cycle together with the page it
 // belongs to. The requester may have gone away or changed its mind meanwhile;
 // it has to compare `vpn`. `flush` cancels the walk in progress.
+//
+// The PMP checker is outside, so that a small core can share it. The walker needs
+// it for a read of `m_req_addr` with the rights of S mode while `pmp_req` is set.
 module rv_ptw
   import rv_pkg::*;
 #(
@@ -15,7 +18,8 @@ module rv_ptw
     input  logic         rst_n,
     input  logic         flush,
     input  logic [55:12] root,
-    input  pmp_t [PMP_ENTRIES-1:0] pmp,
+    output logic         pmp_req,
+    input  logic         pmp_ok,
 
     input  logic         i_req,
     input  logic [38:12] i_vpn,
@@ -37,7 +41,7 @@ module rv_ptw
   typedef enum logic [2:0] {IDLE, REQ, WAIT, CHECK, DROP} state_e;
   state_e state;
 
-  logic for_d, table_ok, pmp_ok;
+  logic for_d, table_ok;
   logic [38:12] vpn;
   logic [1:0] level;
   logic [55:12] base;
@@ -57,11 +61,7 @@ module rv_ptw
   assign table_ok    = pmp_ok && in_region(m_req_addr, RAM_BASE, RAM_SIZE);
   assign m_req_valid = state == REQ && table_ok && !flush;
 
-  // The walker reads with the rights of S mode.
-  rv_pmp u_pmp (
-      .pmp, .lo(addr[55:6]), .hi(addr[55:6]), .r(1'b1), .w(1'b0), .x(1'b0), .m_mode(1'b0),
-      .ok(pmp_ok)
-  );
+  assign pmp_req     = state == REQ;
 
   // ---------------------------------------------------------- decode the entry
   logic v, r, w, x, u, a, d, leaf, bad;

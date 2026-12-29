@@ -116,10 +116,15 @@ module p_core
   tlb_ent_t walk_ent;
   logic [63:0] f_va, f_pa;
   logic [38:12] d_walk_vpn;
+  logic walk_pmp_req, walk_pmp_ok;
+  rv_pmp u_walk_pmp (
+      .pmp, .lo(w_req_addr[55:6]), .hi(w_req_addr[11:6]), .r(1'b1), .w(1'b0), .x(1'b0), .m_mode(1'b0),
+      .ok(walk_pmp_ok)
+  );
   rv_ptw #(
       .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE)
   ) u_ptw (
-      .clk, .rst_n, .flush(tlb_flush), .root(satp_ppn), .pmp,
+      .clk, .rst_n, .flush(tlb_flush), .root(satp_ppn), .pmp_req(walk_pmp_req), .pmp_ok(walk_pmp_ok),
       .i_req(f_walk), .i_vpn(f_va[38:12]), .d_req(d_walk), .d_vpn(d_walk_vpn),
       .i_done(f_walked), .d_done(d_walked), .ent(walk_ent), .page_fault(walk_pf),
       .access_fault(walk_af),
@@ -162,7 +167,7 @@ module p_core
   assign ic_req_err   = f_pf || (f_xlate && !f_hit) || !f_pmp_ok || !in_region(f_pa, RAM_BASE, RAM_SIZE);
 
   rv_pmp u_fetch_pmp (
-      .pmp, .lo(f_pa[55:6]), .hi(f_pa[55:6]), .r(1'b0), .w(1'b0), .x(1'b1),
+      .pmp, .lo(f_pa[55:6]), .hi(f_pa[11:6]), .r(1'b0), .w(1'b0), .x(1'b1),
       .m_mode(prv == PRV_M), .ok(f_pmp_ok)
   );
 
@@ -1133,7 +1138,7 @@ module p_core
   );
 
   logic unused;
-  assign unused = &{1'b0, iqm_used, iqf_used, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, fp_tag, rf_tag,
+  assign unused = &{1'b0, walk_pmp_req, iqm_used, iqf_used, ic_wr_idle, ic_m_we, ic_m_wdata, ic_m_wstrb, fp_tag, rf_tag,
                     x_int, x_tag, x_live, e_tag, c_ent, rn_all_free, m_io[LPORTS], b, wb_rob, m_tag, sd_done_rob};
 
   assert property (@(posedge clk) disable iff (!rst_n) $onehot0(oldest));

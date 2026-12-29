@@ -147,7 +147,7 @@ module p_agu
       .fill(walked && !walk_pf && !walk_af), .fill_ent(walk_ent)
   );
   rv_pmp u_pmp (
-      .pmp, .lo(pa[55:6]), .hi({pa[55:12], end_}), .r(!op.store), .w(op.store),
+      .pmp, .lo(pa[55:6]), .hi(end_), .r(!op.store), .w(op.store),
       .x(1'b0), .m_mode(prv == PRV_M), .ok(pmp_ok)
   );
 

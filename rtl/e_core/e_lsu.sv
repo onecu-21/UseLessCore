@@ -46,7 +46,10 @@ module e_lsu
     input  priv_e       prv,
     input  logic        sum,
     input  logic        mxr,
-    input  pmp_t [PMP_ENTRIES-1:0] pmp,
+    output logic [55:6] pmp_lo,   // for the shared PMP checker
+    output logic [11:6] pmp_hi,
+    input  logic        pmp_ok,
+    input  logic        pmp_busy, // someone else is using it
     input  logic        tlb_flush,
     output logic        walk,
     output logic [38:12] walk_vpn,
@@ -94,7 +97,7 @@ module e_lsu
 
   // ------------------------------------------------------------------- checks
   // `page2`: the first page is fine, now the second one is checked.
-  logic page2, hit, perm, wf_valid, wf_pf, known, bad, canonical, pf, af, io, pmp_ok, checked;
+  logic page2, hit, perm, wf_valid, wf_pf, known, bad, canonical, pf, af, io, checked;
   logic [55:12] ppn;
   logic [11:6] hi;
 
@@ -107,10 +110,8 @@ module e_lsu
       .s_mode(prv == PRV_S), .sum, .mxr, .hit, .fault(perm), .ppn,
       .fill(walked && !walk_pf && !walk_af), .fill_ent(walk_ent)
   );
-  rv_pmp u_pmp (
-      .pmp, .lo(pa[55:6]), .hi({pa[55:12], hi}), .r(!store), .w(store), .x(1'b0),
-      .m_mode(prv == PRV_M), .ok(pmp_ok)
-  );
+  assign pmp_lo = pa[55:6];
+  assign pmp_hi = hi;
 
   // Atomics must be aligned and in RAM, device accesses aligned. Page faults
   // come first.
@@ -123,10 +124,10 @@ module e_lsu
                   || (xlate && !hit) || (io && (atomic || odd));
   // A fault is reported one cycle later: this keeps the long way through the
   // checks apart from the trap logic.
-  assign bad        = valid && known && (pf || af);
+  assign bad        = valid && known && !pmp_busy && (pf || af);
   assign page_fault = pf;
   assign err_addr   = va;
-  assign checked    = valid && known && !pf && !af && (!split || page2);
+  assign checked    = valid && known && !pmp_busy && !pf && !af && (!split || page2);
   assign walk       = valid && !known;
   assign walk_vpn   = va[38:12];
 
@@ -139,7 +140,7 @@ module e_lsu
     end else begin
       err <= bad && !err;
       if (done) page2 <= 1'b0;
-      else if (valid && known && !bad && split) page2 <= 1'b1;
+      else if (valid && known && !pmp_busy && !bad && split) page2 <= 1'b1;
       // A walk that ends in a fault leaves no TLB entry. The unit asks for one
       // page at a time and never gives up, so the result is for this access.
       if (done) wf_valid <= 1'b0;
