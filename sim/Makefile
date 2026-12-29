@@ -16,8 +16,11 @@
 #   make -C sim synth_e_core  synthesize the E-core with Yosys (needs sv2v)
 #   make -C sim synth_p_core  the same for the P-core (about 17 minutes, 5 GB of memory)
 #   make -C sim synth_memsys  the same for L2 and L3
+#   make -C sim gpu         the GPU: riscv-tests, C kernels and random programs, compared
+#                           with a model step by step (see gpu.mk)
+#   make -C sim synth_gpu   the same for the GPU
 #   make -C sim check       all of the above
-#   make -C sim timing_e_core timing_p_core timing_memsys  estimate the longest path with a
+#   make -C sim timing_e_core timing_p_core timing_memsys timing_gpu  estimate the longest path with a
 #                           standard cell library (needs LIBERTY)
 ROOT      := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 BUILD     := $(ROOT)/build
@@ -76,10 +79,11 @@ RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest cexp ucache testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core synth_memsys timing_e_core timing_p_core timing_memsys clean
-check: spike selftest cexp ucache testfloat e_core p_core rand bench synth_e_core synth_p_core synth_memsys
+.PHONY: check tests spike selftest cexp ucache testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core synth_memsys synth_gpu timing_e_core timing_p_core timing_memsys timing_gpu clean
+check: spike selftest cexp ucache testfloat e_core p_core rand bench gpu synth_e_core synth_p_core synth_memsys synth_gpu
 
 include $(ROOT)/sim/bench.mk
+include $(ROOT)/sim/gpu.mk
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
 	@mkdir -p $(BUILD)
@@ -168,15 +172,18 @@ $(CORES:%=rand_irq_%): rand_irq_%: $(BUILD)/%_fast/Vtb_top $(BUILD)/%_slow/Vtb_t
 
 $(BUILD)/synth/e_core.v: $(E_RTL)
 $(BUILD)/synth/p_core.v: $(P_RTL)
+$(BUILD)/synth/g_top.v: $(GPU_RTL)
 $(BUILD)/synth/rv_memsys.v: $(ROOT)/rtl/shared/rv_ram.sv $(MEM_RTL)
-$(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys):
+$(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys g_top):
 	@mkdir -p $(@D)
 	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
 
 # The RAMs stay black boxes; in a chip they are macros, not gates.
 synth_memsys: synth_rv_memsys
+synth_gpu: synth_g_top
+timing_gpu: timing_g_top
 timing_memsys: timing_rv_memsys
-synth_e_core synth_p_core synth_rv_memsys: synth_%: $(BUILD)/synth/%.v
+synth_e_core synth_p_core synth_rv_memsys synth_g_top: synth_%: $(BUILD)/synth/%.v
 	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
 	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 
@@ -185,10 +192,10 @@ synth_e_core synth_p_core synth_rv_memsys: synth_%: $(BUILD)/synth/%.v
 TIMING_YS = read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; \
             synth -flatten -run begin:abc; dfflibmap -liberty $(LIBERTY); \
             abc -liberty $(LIBERTY) -script $(ROOT)/sim/timing.abc; opt_clean; stat -liberty $(LIBERTY)
-timing_e_core timing_p_core timing_rv_memsys: timing_%: $(BUILD)/synth/%.v
+timing_e_core timing_p_core timing_rv_memsys timing_g_top: timing_%: $(BUILD)/synth/%.v
 	yosys -q -l $(BUILD)/synth/$*_timing.log -p '$(TIMING_YS)'
 	@grep -o 'Delay = *[0-9.]* ps' $(BUILD)/synth/$*_timing.log | tail -1
 	@grep -h 'Chip area\|Start-point' $(BUILD)/synth/$*_timing.log | tail -2
 
 clean:
-	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/cexp $(BUILD)/fpu $(BUILD)/fpu_* $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/rand $(BUILD)/synth
+	rm -rf $(TESTS_OUT) $(BUILD)/tests.list $(BUILD)/results $(BUILD)/selftest $(BUILD)/cexp $(BUILD)/fpu $(BUILD)/fpu_* $(BUILD)/e_core_* $(BUILD)/p_core_* $(BUILD)/gpu $(BUILD)/rand $(BUILD)/synth

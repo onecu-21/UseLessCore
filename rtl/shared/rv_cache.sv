@@ -77,9 +77,9 @@ module rv_cache #(
   assign wb_count  = wb_tail - wb_head;
   assign wb_push   = state == RUN && s1_valid && s1_we;
 
-  // A read right behind a write to the same word waits for the RAM update.
+  // A read right behind a write to a word that it returns waits for the RAM update.
   assign req_ready = state == RUN && (!s1_valid || s1_done)
-                  && !(s1_valid && s1_we && !req_we && s1_addr == req_addr[63:3])
+                  && !(s1_valid && s1_we && !req_we && s1_addr[63:3+$clog2(WORDS)] == req_addr[63:3+$clog2(WORDS)])
                   && !(req_we && wb_count + (WbW + 1)'(wb_push) >= (WbW + 1)'(WB_DEPTH));
   assign accept    = req_valid && req_ready;
   assign ram_re    = accept || state == REPLAY;
