@@ -20,6 +20,9 @@
 #   make -C sim gpu         the GPU: TestFloat, kernels and random programs, compared
 #                           with a model step by step (see gpu.mk)
 #   make -C sim synth_gpu   the same for the GPU
+#   make -C sim soc         two P-cores and four E-cores: random programs, litmus tests, locks
+#                           and queues, the required tests, benchmarks (see soc.mk)
+#   make -C sim synth_soc   synthesize what connects the cores, without cores and caches
 #   make -C sim check       all of the above
 #   make -C sim timing_e_core timing_p_core timing_memsys timing_gpu  estimate the longest path with a
 #                           standard cell library (needs LIBERTY)
@@ -80,8 +83,8 @@ RAND_GCC   := -mabi=lp64 -static -mcmodel=medany -nostdlib -nostartfiles \
               -Wl,--no-warn-rwx-segments -I$(TESTS_SRC)/env/p -I$(TESTS_SRC)/isa/macros/scalar \
               -T$(TESTS_SRC)/env/p/link.ld
 
-.PHONY: check tests spike selftest cexp ucache l2 testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core synth_memsys synth_gpu timing_e_core timing_p_core timing_memsys timing_gpu clean
-check: spike selftest cexp ucache l2 testfloat e_core p_core rand bench gpu synth_e_core synth_p_core synth_memsys synth_gpu
+.PHONY: check tests spike selftest cexp ucache l2 testfloat e_core p_core rand $(RAND) synth_e_core synth_p_core synth_memsys synth_gpu synth_soc timing_e_core timing_p_core timing_memsys timing_gpu clean
+check: spike selftest cexp ucache l2 testfloat e_core p_core rand bench gpu soc synth_e_core synth_p_core synth_memsys synth_gpu synth_soc
 
 include $(ROOT)/sim/bench.mk
 include $(ROOT)/sim/gpu.mk
@@ -194,7 +197,9 @@ $(BUILD)/synth/e_core.v: $(E_RTL)
 $(BUILD)/synth/p_core.v: $(P_RTL)
 $(BUILD)/synth/g_top.v: $(GPU_RTL)
 $(BUILD)/synth/rv_memsys.v: $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv) $(MEM_RTL)
-$(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys g_top):
+$(BUILD)/synth/s_soc.v: $(SOC_RTL)
+$(BUILD)/synth/s_l2.v: $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv rv_ucache.sv) $(filter %s_pkg.sv %s_l2.sv,$(SOC_ONLY))
+$(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys g_top s_l2 s_soc):
 	@mkdir -p $(@D)
 	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
 
@@ -205,6 +210,15 @@ timing_gpu: timing_g_top
 timing_memsys: timing_rv_memsys
 synth_e_core synth_p_core synth_rv_memsys synth_g_top: synth_%: $(BUILD)/synth/%.v
 	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
+	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
+
+# What is new in the SoC: the ports of the cores and the crossbar. The cores and
+# the caches in the banks are black boxes here.
+SYNTH_BOX_s_soc := *p_core* *e_core* *s_l2*
+SYNTH_BOX_s_l2  := *rv_ucache*
+synth_soc: synth_s_soc synth_s_l2
+synth_s_soc synth_s_l2: synth_%: $(BUILD)/synth/%.v
+	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox $(SYNTH_BOX_$*); script $(ROOT)/sim/synth.ys'
 	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 
 # Delay of the logic between registers, without the registers themselves, wires

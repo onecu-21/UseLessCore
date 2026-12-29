@@ -258,6 +258,32 @@ static void sharing(int hart, uint32_t *seed) {
   barrier();
 }
 
+// One hart reads a line and has AMOs on it, while all others write to it without a
+// break. It has to get through. (LR/SC need not: a store by others may always win.)
+static LINE vu64 busy[8];
+static LINE vu64 reader_done;
+static void progress(int hart) {
+  for (int reader = 0; reader < HARTS; reader++) {
+    barrier();
+    if (hart == reader) {
+      uint64_t sum = 0;
+      for (int i = 0; i < 30; i++) sum += busy[i & 7] + busy[(i + 3) & 7];
+      for (int i = 0; i < 5; i++) AMO("amoadd.d", &busy[7], 1);
+      busy[6] = sum;
+      reader_done = reader + 1;
+    } else {
+      for (int i = hart; reader_done != (uint64_t)reader + 1; i++) {
+        busy[i % 6] = i;
+        busy[(i + 1) % 6] = i;
+        busy[(i + 2) % 6] = i;
+        busy[(i + 3) % 6] = i;
+      }
+    }
+    barrier();
+  }
+  if (busy[7] != 5 * HARTS) fail("progress", busy[7], 0);
+}
+
 // --------------------------------------------------- interrupts and new code
 static vu64 calls[HARTS];
 void irq(uint64_t cause, uint64_t pc) {
@@ -318,17 +344,18 @@ int main(int hart) {
   AMO("amoadd.d", &seen, 1ull << 8 * id);
   barrier();
   if (seen != 0x0101010101010101ull >> (64 - 8 * HARTS)) fail("mhartid", seen, 0);
-  uint64_t t[8] = {cycle()};
+  uint64_t t[9] = {cycle()};
   counters(hart, &seed), t[1] = cycle();
   locks(hart, &seed), t[2] = cycle();
   rings(hart), t[3] = cycle();
   many(hart), t[4] = cycle();
   sharing(hart, &seed), t[5] = cycle();
-  interrupts(hart), t[6] = cycle();
-  new_code(hart), t[7] = cycle();
+  progress(hart), t[6] = cycle();
+  interrupts(hart), t[7] = cycle();
+  new_code(hart), t[8] = cycle();
   if (hart == 0) {
-    static const char *const name[] = {"counters", "locks", "rings", "queue", "sharing", "interrupts", "new code"};
-    for (int i = 0; i < 7; i++) {
+    static const char *const name[] = {"counters", "locks", "rings", "queue", "sharing", "progress", "interrupts", "new code"};
+    for (int i = 0; i < 8; i++) {
       print(name[i]);
       put(' ');
       number(t[i + 1] - t[i]);

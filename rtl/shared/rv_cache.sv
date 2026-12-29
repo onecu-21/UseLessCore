@@ -68,7 +68,7 @@ module rv_cache #(
   state_e state;
 
   // Access in the compare stage. A miss stays here until its line arrives.
-  logic s1_valid, s1_we, s1_err, s1_unc, s1_atomic, unc_done;
+  logic s1_valid, s1_we, s1_err, s1_unc, s1_atomic, unc_done, lone;  // lone: the line was not kept
   logic [4:0] s1_funct5;
   logic [63:0] unc_data;
   logic [63:3] s1_addr;
@@ -95,7 +95,7 @@ module rv_cache #(
 
   assign s1_set    = s1_addr[6+:SetW];
   assign hit       = hit_way != '0;
-  assign s1_done   = s1_err || (s1_we && !s1_atomic) || unc_done || (!s1_unc && hit);
+  assign s1_done   = s1_err || (s1_we && !s1_atomic) || (s1_unc ? unc_done : hit || lone);
   assign wb_count  = wb_tail - wb_head;
   assign wb_push   = state == RUN && s1_valid && s1_we && !s1_atomic;
 
@@ -154,7 +154,7 @@ module rv_cache #(
   always_comb begin
     rsp_rdata = '0;
     for (int w = 0; w < WAYS; w++) if (hit_way[w]) rsp_rdata |= data_q[w];
-    if (unc_done) rsp_rdata = {WORDS{unc_data}};
+    if (s1_unc || lone) rsp_rdata = {WORDS{unc_data}};
   end
   assign rsp_valid = state == RUN && s1_valid && (!s1_we || s1_atomic) && s1_done;
   assign rsp_err   = s1_err;
@@ -232,6 +232,7 @@ module rv_cache #(
       stale    <= 1'b0;
       spoiled  <= 1'b0;
       unc_done <= 1'b0;
+      lone     <= 1'b0;
       wb_head  <= '0;
       wb_tail  <= '0;
       wr_out   <= '0;
@@ -239,7 +240,10 @@ module rv_cache #(
       if (wb_push) wb_tail <= wb_tail + 1'b1;
       if (wb_pop) wb_head <= wb_head + 1'b1;
       wr_out <= wr_out + 8'(wb_pop) - 8'(m_rsp_valid && state != REFILL && state != UNCACHED);
-      if (accept) unc_done <= 1'b0;
+      if (accept) begin
+        unc_done <= 1'b0;
+        lone     <= 1'b0;
+      end
 
       case (state)
         RUN:
@@ -272,8 +276,8 @@ module rv_cache #(
           end
         end
         default: begin  // REPLAY: read the RAMs again
-          state    <= RUN;
-          unc_done <= spoiled || p_mine;
+          state <= RUN;
+          lone  <= spoiled || p_mine;
         end
       endcase
 
@@ -285,7 +289,7 @@ module rv_cache #(
   logic unused;
   assign unused = &{1'b0, req_addr[2:0], ram_raddr};
 
-  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(hit_way) || !s1_valid || state != RUN || unc_done);
+  assert property (@(posedge clk) disable iff (!rst_n) $onehot0(hit_way) || !s1_valid || state != RUN || unc_done || lone);
   assert property (@(posedge clk) disable iff (!rst_n) p_valid |-> prb_valid && $stable(prb_line) && $onehot0(p_hit));
   // A spoiled line has only one word for the answer.
   assert property (@(posedge clk) disable iff (!rst_n) prb_valid |-> WORDS == 1);

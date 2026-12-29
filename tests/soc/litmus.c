@@ -151,7 +151,7 @@ static const struct {
 // The variables of BATCH runs are set up together. Then every run starts at its own
 // time, for all harts see the same clock.
 #define BATCH 32
-#define SLOT 240
+#define SLOT 320
 static LINE vu64 mem[HARTS][BATCH][3][8];
 static LINE res_t res[HARTS][BATCH];
 static LINE uint64_t count[HARTS][TESTS];  // by group
@@ -205,8 +205,8 @@ int main(int hart) {
         for (int v = 0; v < 3; v++) var[v] = place(group, i, v, c);
         for (int v = 0; v < 3; v++) if (o >> v & 1) warm += *var[v];
         FENCE(rw, rw);
-        late += now() > at + 120;
-        uint64_t go = at + 120 + (o >> 8 & ((4 << (o >> 14 & 3)) - 1));  // up to 3, 7, 15 or 31 cycles apart
+        late += now() > at + 160;
+        uint64_t go = at + 160 + (o >> 8 & ((4 << (o >> 14 & 3)) - 1));  // up to 3, 7, 15 or 31 cycles apart
         while (now() < go) {
         }
         if (plays) {

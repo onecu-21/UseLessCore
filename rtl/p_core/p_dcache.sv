@@ -421,6 +421,15 @@ module p_dcache #(
   end
   assert property (@(posedge clk) disable iff (!rst_n) $onehot0(w1_hit) || !w1_valid || p_valid);
   assert property (@(posedge clk) disable iff (!rst_n) p_valid |-> prb_valid && $stable(prb_line) && $onehot0(p_hit));
+  // A write uses its own tags, also after a probe has used the RAM.
+  assert property (@(posedge clk) disable iff (!rst_n) wb_push |-> $past(w1_rset) == w1_addr[6+:SetW]);
+  // What an atomic may not pass
+  assert property (@(posedge clk) disable iff (!rst_n) unc_start && s1_atomic |-> !w1_valid);
+  assert property (@(posedge clk) disable iff (!rst_n) unc_start && s1_atomic && (s1_rl || s1_funct5 == 5'b00011) |=> wr_open == '0);
+  for (genvar i = 0; i < MSHRS; i++) begin : g_check_sc
+    assert property (@(posedge clk) disable iff (!rst_n) m_fire && m_req_atomic && unc_funct5 == 5'b00011
+                     |-> !(ms_valid[i] && ms_line[i] == unc_addr[63:6]));
+  end
   assert property (@(posedge clk) disable iff (!rst_n) unc_busy && s1_valid[RP-1] && (s1_unc || s1_oldest) |-> s1_addr[RP-1] == unc_addr);
   assert property (@(posedge clk) disable iff (!rst_n) alloc |-> $onehot(victim));
   assert property (@(posedge clk) disable iff (!rst_n) m_rsp_valid |-> out_head != out_tail);

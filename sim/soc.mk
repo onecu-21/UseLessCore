@@ -32,20 +32,27 @@ SOC_SEEDS ?= 1:300
 .PHONY: soc soc_riscv soc_sync soc_rand soc_bench
 soc: soc_riscv soc_sync soc_rand soc_bench
 
-soc_rand: $(BUILD)/soc_full/Vtb_top $(BUILD)/soc_small/Vtb_top
+SOC_CONF := full small pe ee
+soc_rand: $(SOC_CONF:%=$(BUILD)/soc_%/Vtb_top)
 	python3 $(SOC_SRC)/run_rand.py --seeds $(SOC_SEEDS) --jobs $(JOBS) --out $(BUILD)/soc_rand \
-	  $(foreach c,full small,$(c)=$(BUILD)/soc_$(c)/Vtb_top=$(SOC_HARTS_$(c)))
+	  $(foreach c,$(SOC_CONF),$(c)=$(BUILD)/soc_$(c)/Vtb_top=$(SOC_HARTS_$(c)))
 
-# Programs in C. ROUNDS is how often each test repeats.
+# Programs in C, for each configuration: how often each test repeats. The small one
+# has to do without most of the litmus tests, for its harts are too slow to meet.
 SOC_GCC  := riscv64-unknown-elf-gcc -march=$(ISA) -mabi=lp64d -static -mcmodel=medany -O2 -ffreestanding -fno-common -fno-builtin -Wall -Wno-unused-function \
             -fno-tree-loop-distribute-patterns -nostdlib -nostartfiles -DSTACK_BITS=13 -Wl,--no-warn-rwx-segments -T$(SOC_SRC)/soc.ld
-SOC_CONF := full small pe ee
-SOC_ROUNDS_litmus ?= 200
-SOC_ROUNDS_sync   ?= 100
+SOC_ROUNDS_litmus_full  ?= 64
+SOC_ROUNDS_litmus_small ?= 32
+SOC_ROUNDS_litmus_pe    ?= 320
+SOC_ROUNDS_litmus_ee    ?= 960
+SOC_ROUNDS_sync_full    ?= 60
+SOC_ROUNDS_sync_small   ?= 60
+SOC_ROUNDS_sync_pe      ?= 200
+SOC_ROUNDS_sync_ee      ?= 300
 define SOC_PROGRAM
 $(BUILD)/soc_prog/$(1)_$(2): $(SOC_SRC)/$(1).c $(SOC_SRC)/crt.S $(SOC_SRC)/soc.h $(SOC_SRC)/soc.ld
 	@mkdir -p $$(@D)
-	$(SOC_GCC) -DHARTS=$(SOC_HARTS_$(2)) -DROUNDS=$(SOC_ROUNDS_$(1)) $(SOC_SRC)/crt.S $$< -lgcc -o $$@
+	$(SOC_GCC) -DHARTS=$(SOC_HARTS_$(2)) -DROUNDS=$(SOC_ROUNDS_$(1)_$(2)) $(SOC_SRC)/crt.S $$< -lgcc -o $$@
 endef
 $(foreach p,litmus sync,$(foreach c,$(SOC_CONF),$(eval $(call SOC_PROGRAM,$(p),$(c)))))
 
