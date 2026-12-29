@@ -175,9 +175,10 @@ module s_l2
   logic [BANKS-1:0][7:0] mb_wstrb;
 
   for (genvar b = 0; b < BANKS; b++) begin : g_bank
-    // Cores go before the others, but not for ever. Within a group, take turns.
+    // Cores go before the others, but not for ever. Within a group, take turns;
+    // each group remembers its own last one.
     logic [N-1:0] group, after;
-    logic [AW-1:0] last;
+    logic [1:0][AW-1:0] last;
     logic [$clog2(PATIENCE+1)-1:0] passed;
     logic cores_want, others_want, others_turn;
     if (OTHERS != 0) begin : g_others
@@ -190,7 +191,7 @@ module s_l2
     always_comb begin
       for (int a = 0; a < N; a++) begin
         group[a] = want[b][a] && (a >= CORES) == others_turn;
-        after[a] = group[a] && AW'(a) > last;
+        after[a] = group[a] && AW'(a) > last[others_turn];
       end
       grant[b]   = '0;
       b_agent[b] = '0;
@@ -227,7 +228,7 @@ module s_l2
         who_r  <= '0;
       end else begin
         if (b_fire[b]) begin
-          last  <= b_agent[b];
+          last[others_turn] <= b_agent[b];
           who_w <= who_w + 1'b1;
           if (others_turn || !others_want) passed <= '0;
           else passed <= passed + 1'b1;

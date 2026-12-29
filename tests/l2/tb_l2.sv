@@ -4,7 +4,8 @@
 // the answers, their order, and the copies in the first-level caches: no line
 // may change while another core has it.
 //
-// With +speed the test measures how much the banks deliver instead.
+// With +speed the test measures how much the banks deliver instead. With +fair
+// all agents want the same bank all the time, and none may wait for long.
 module tb_l2;
   import s_pkg::*;
   parameter int unsigned CORES = 3;
@@ -58,7 +59,7 @@ module tb_l2;
   logic [CORES-1:0] check_src[BANKS];
   int unsigned seed, total, sent = 0, got = 0, errors = 0, probes = 0, scs = 0, scs_good = 0, longest = 0;
   int unsigned p_idle, p_write, p_atomic, p_seq, p_slow, lines, left, r, k;
-  logic speed, resetting = 0;
+  logic speed, fair, resetting = 0;
   logic [63:0] old;
   logic good;
   req_t q;
@@ -123,7 +124,11 @@ module tb_l2;
       q = '0;
       q.addr = BASE[39:3] + 37'(word[n]);
     end
-    req_valid[n] <= speed || rnd(100) >= p_idle;
+    if (fair) begin
+      q = '0;
+      q.addr = BASE[39:3] + 37'(n % 8);
+    end
+    req_valid[n] <= speed || fair || rnd(100) >= p_idle;
     req[n]       <= q;
   endtask
 
@@ -131,8 +136,9 @@ module tb_l2;
     if (!$value$plusargs("seed=%d", seed)) seed = 1;
     if (!$value$plusargs("n=%d", total)) total = 1000000;
     speed = $test$plusargs("speed") != 0;
+    fair  = $test$plusargs("fair") != 0;
     r = $urandom(seed);
-    for (int unsigned t = 0; t < (speed ? 1 : RESETS); t++) begin
+    for (int unsigned t = 0; t < (speed || fair ? 1 : RESETS); t++) begin
       rst_n = 0;
       req_valid = '0;
       check = '0;
@@ -154,7 +160,7 @@ module tb_l2;
       phase();
       repeat (4) @(negedge clk);
       rst_n = 1;
-      if (t < RESETS - 1 && !speed) while (sent < (total / RESETS) * (t + 1)) @(negedge clk);
+      if (t < RESETS - 1 && !speed && !fair) while (sent < (total / RESETS) * (t + 1)) @(negedge clk);
     end
   end
 
@@ -244,6 +250,14 @@ module tb_l2;
       if (cycles == 20000) taken = got;
       if (cycles == 30000) begin
         $display("SPEED: %0d agents get %0.1f bytes per cycle", N, real'(got - taken) * 8.0 / 10000.0);
+        $finish;
+      end
+    end
+    if (fair) begin
+      if (cycles == 2000) longest = 0;  // the caches have the line by now
+      if (cycles == 10000) begin
+        if (longest > 20 * N) errors++;
+        $display("%s: fair, longest wait %0d, %0d errors", errors == 0 ? "PASS" : "FAIL", longest, errors);
         $finish;
       end
     end
