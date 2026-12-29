@@ -203,6 +203,7 @@ dir-p-muldiv
 dir-p-atomics
 dir-p-branches
 dir-p-dcache
+dir-p-early
 dir-p-pmp
 dir-p-sv39
 dir-p-store_tlb

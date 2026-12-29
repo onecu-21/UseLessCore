@@ -1,9 +1,11 @@
 // Load and store queues.
 //
-// Loads run out of order, but only once the addresses of all older stores are
-// known, so no memory order violation can happen. A load takes its data from
-// the youngest older store that overlaps it if that store covers it fully,
-// and otherwise waits until that store has gone to the cache. Addresses and
+// Loads run out of order. They do not wait for the addresses of older stores,
+// except for those that went too early before (`wait_`). A store that gets its
+// address looks for younger loads that already have a result from the same bytes.
+// The oldest of them is reported (`early`) and runs again, with all that follows it.
+// A load takes its data from the youngest older store that overlaps it if that
+// store covers it fully, and otherwise waits until that store has gone to the cache. Addresses and
 // data of stores arrive separately: the store queue watches for the data
 // register itself and reads it as soon as it is ready. Stores leave
 // the queue in order after they commit.
@@ -46,6 +48,8 @@ module p_lsu
     output sq_id_t       sq_tail,
     input  logic [DW-1:0] disp_load,
     input  logic [DW-1:0] disp_store,
+    output logic         early,       // this load has to run again
+    output rob_id_t      early_rob,
     input  preg_t [DW-1:0] disp_ps2,   // store data
     input  logic [DW-1:0] disp_rdy2,
     input  rob_id_t [DW-1:0] disp_rob,
@@ -129,6 +133,7 @@ module p_lsu
     rob_id_t     rob;
     preg_t       pdst;
     logic        rd_we;
+    logic        wait_;
   } lq_ent_t;
 
   typedef struct packed {
@@ -202,7 +207,7 @@ module p_lsu
       agu_strb[p] = strobes(agu_op[p].funct3[1:0], agu_addr[p][2:0]);
       agu_ent[p]  = {agu_addr[p], agu_strb[p][7:0], agu_strb[p][15:8] != '0, agu_word2[p], agu_op[p].funct3,
                      agu_op[p].atomic, agu_op[p].fp, agu_op[p].funct5, agu_io[p], agu_op[p].sq, agu_rob[p],
-                     agu_pdst[p], agu_rd_we[p]};
+                     agu_pdst[p], agu_rd_we[p], agu_op[p].wait_};
     end
   end
 
@@ -349,6 +354,18 @@ module p_lsu
     return n[0];
   endfunction
 
+  // No load goes early while there is an atomic: its store is final only late.
+  logic [SQ_DEPTH-1:0] sq_amo;
+  logic amo_pend;
+  logic [SqW-1:0] ai;
+  always_comb begin
+    amo_pend = 1'b0;
+    for (int o = 0; o < SQ_DEPTH; o++) begin
+      ai = sq_head[SqW-1:0] + SqW'(o);
+      if (sq_id_t'(o) < sq_count && sq_amo[ai]) amo_pend = 1'b1;
+    end
+  end
+
   // Pick loads for the next cycle: the oldest that can go on, but not those
   // that are being sent now.
   logic sent_now;
@@ -363,7 +380,7 @@ module p_lsu
       can_go[i] = {1'b0, li} < lq_count && lq_known[i] && !lq_done[i] && (!lq_blocked[i] || unblock[i]) && !sent_now
                && !(lq[i].atomic && lq[i].funct5 != 5'b00010 && !sq_filled[sq_head[SqW-1:0]])
                && (lq[i].split || lq[i].atomic || lq[i].io ? lq[i].rob == rob_head && lq[i].sq == sq_head
-                                : sq_id_t'(lq[i].sq - sq_head) <= known_n_next);
+                                : sq_id_t'(lq[i].sq - sq_head) <= known_n_next || (!lq[i].wait_ && !amo_pend));
     end
     two       = join2(oldest2(can_go & from_head), oldest2(can_go & ~from_head));
     sel_valid = {two.v[0], two.v[1]};
@@ -376,14 +393,15 @@ module p_lsu
 
   // The address of the last older store may arrive in the same cycle. The load
   // is sent before it is certain that it does, and has no result if not.
-  logic [LP-1:0] known_all, known_with, stores_ok;
+  logic [LP-1:0] known_all, known_with, stores_ok, go_early;
   always_comb begin
     for (int p = 0; p < LP; p++) begin
       known_all[p]  = sq_id_t'(agu_op[p].sq - sq_head) <= known_n;
       known_with[p] = sta_try && sta_op.sq == known_end && agu_op[p].sq == known_end + 1'b1;
-      stores_ok[p]  = known_all[p] || sta_valid;
+      go_early[p]   = !agu_op[p].wait_ && !amo_pend;
+      stores_ok[p]  = known_all[p] || sta_valid || go_early[p];
       direct[p]     = agu_try[p] && !pick_valid[p] && !agu_op[p].atomic && !agu_ent[p].split
-                   && (known_all[p] || known_with[p]);
+                   && (known_all[p] || known_with[p] || go_early[p]);
       ld_valid[p]   = pick_valid[p] || direct[p];
       ld_id[p]      = pick_valid[p] ? pick_id[p] : agu_op[p].lq[LqW-1:0];
       ld[p]         = pick_valid[p] ? pick[p] : agu_ent[p];
@@ -435,6 +453,33 @@ module p_lsu
   assign wr_strb = st_half ? st.strb[15:8] : st.strb[7:0];
   assign wr_addr = st_half ? st.word2 : st.word;
 
+  // ------------------------------------------------------- loads that were early
+  // The addresses are compared one cycle after the store got its address, just
+  // before the store can commit.
+  logic [LQ_DEPTH-1:0] lq_ran, chk;  // sent, and not without a result / to compare
+  logic [63:3] chk_word, chk_word2;
+  logic [15:0] chk_strb;
+  logic [LQ_DEPTH-1:0] hit;  // of these, loads of the same bytes
+  two_t hits;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) chk <= '0;
+    else begin
+      for (int i = 0; i < LQ_DEPTH; i++)
+        chk[i] <= sta_valid && lq_known[i] && lq_ran[i] && !killed(flush, lq[i].rob, rob_head)
+               && lq_id_t'({1'b0, LqW'(i) - lq_head[LqW-1:0]}) < lq_count
+               && sq_id_t'(lq[i].sq - sq_head) > sq_id_t'(sta_op.sq - sq_head);
+    end
+  end
+  always_ff @(posedge clk) {chk_word, chk_word2, chk_strb} <= {sta_addr[63:3], sta_word2, sta_strb};
+  always_comb begin
+    for (int i = 0; i < LQ_DEPTH; i++)
+      hit[i] = chk[i] && ((chk_word == lq[i].addr[63:3] && (chk_strb[7:0] & lq[i].mask) != '0)
+                          || (chk_word2 == lq[i].addr[63:3] && (chk_strb[15:8] & lq[i].mask) != '0));
+    hits      = join2(oldest2(hit & from_head), oldest2(hit & ~from_head));
+    early_rob = lq[hits.id[0]].rob;
+    early     = hits.v[0] && !killed(flush, early_rob, rob_head);
+  end
+
   // ------------------------------------------------------------- store search
   // A store that goes to the cache together with a load is still found here.
   typedef struct packed {
@@ -466,7 +511,7 @@ module p_lsu
       for (int i = 0; i < SQ_DEPTH; i++) begin
         ov_lo      = sq[i].word == re[p].addr[63:3] ? sq[i].strb[7:0] & re[p].mask : '0;
         ov_hi      = sq[i].word2 == re[p].addr[63:3] ? sq[i].strb[15:8] & re[p].mask : '0;
-        overlap[i] = re[p].older[i] && (ov_lo | ov_hi) != '0;
+        overlap[i] = re[p].older[i] && sq_known[i] && (ov_lo | ov_hi) != '0;
         good[i]    = ov_lo == re[p].mask || ov_hi == re[p].mask;
       end
       // The youngest one wins. Seen from the load, the entries below its own
@@ -577,6 +622,8 @@ module p_lsu
       known_end <= '0;
       lq_known <= '0;
       lq_done  <= '0;
+      lq_ran   <= '0;
+      sq_amo   <= '0;
       sq_known <= '0;
       lq_blocked  <= '0;
       lq_for_data <= '0;
@@ -606,7 +653,10 @@ module p_lsu
       // the load was killed its entry may be free, but it cannot be in use again
       // yet.
       for (int p = 0; p < LP; p++) begin
-        if (re_valid[p] && re[p].ok && (!have[p] || re[p].part)) lq_done[re[p].lq] <= 1'b0;
+        if (re_valid[p] && re[p].ok && (!have[p] || re[p].part)) begin
+          lq_done[re[p].lq] <= 1'b0;
+          lq_ran[re[p].lq]  <= 1'b0;
+        end
         if (block[p]) begin
           lq_blocked[re[p].lq]  <= 1'b1;
           lq_for_fill[re[p].lq] <= 1'b0;
@@ -620,11 +670,17 @@ module p_lsu
         end
       end
       if (re_valid[SP] && have[SP] && (re[SP].part || re[SP].second)) ld_half <= re[SP].part;
-      for (int p = 0; p < LP; p++) if (pick_valid[p] && ld_fire[p]) lq_done[pick_id[p]] <= 1'b1;
+      for (int p = 0; p < LP; p++) begin
+        if (pick_valid[p] && ld_fire[p]) begin
+          lq_done[pick_id[p]] <= 1'b1;
+          lq_ran[pick_id[p]]  <= 1'b1;
+        end
+      end
       for (int p = 0; p < LP; p++) begin
         if (agu_valid[p] && agu_op[p].load) begin
           lq_known[agu_op[p].lq[LqW-1:0]]   <= 1'b1;
           lq_done[agu_op[p].lq[LqW-1:0]]    <= agu_fault[p] || (direct[p] && ld_fire[p] && !agu_io[p] && stores_ok[p]);
+          lq_ran[agu_op[p].lq[LqW-1:0]]     <= !agu_fault[p] && direct[p] && ld_fire[p] && !agu_io[p] && stores_ok[p];
           lq_blocked[agu_op[p].lq[LqW-1:0]] <= 1'b0;
         end
       end
@@ -634,6 +690,7 @@ module p_lsu
       for (int k = 0; k < DW; k++) begin
         if (disp_load[k]) lq_known[lq_new[k][LqW-1:0]] <= 1'b0;
         if (disp_store[k]) sq_known[sq_new[k][SqW-1:0]] <= 1'b0;
+        if (disp_store[k]) sq_amo[sq_new[k][SqW-1:0]] <= disp_load[k];
       end
 
       lq_head <= lq_head + lq_id_t'(cmt_loads);

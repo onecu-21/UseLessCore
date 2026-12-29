@@ -18,6 +18,8 @@ package p_pkg;
   localparam int unsigned FREE_DEPTH = PREGS - AREGS;  // power of two
   localparam int unsigned LQ_DEPTH   = 32;
   localparam int unsigned SQ_DEPTH   = 32;
+  localparam int unsigned WAIT_DEPTH = 256;  // loads that went too early before, power of two
+  localparam int unsigned WAIT_AGE   = 17;   // log2 of the cycles until they are forgotten
   localparam int unsigned CKPTS      = 16;  // unresolved or uncommitted branches
   localparam int unsigned IQ_INT     = 24;  // each of the two
   localparam int unsigned IQ_MEM     = 24;
@@ -195,6 +197,7 @@ package p_pkg;
     logic [4:0]  funct5;  // of atomics
     lq_id_t      lq;   // loads: own entry
     sq_id_t      sq;   // stores: own entry; loads: first younger store
+    logic        wait_;  // loads: not before the addresses of all older stores are known
   } mem_op_t;
 
   typedef struct packed {
@@ -218,6 +221,7 @@ package p_pkg;
   typedef struct packed {
     logic        valid;
     rob_id_t     rob;
+    logic        replay;  // not a trap: run it again, a load was too early
     logic        intr;
     logic [3:0]  cause;
     logic [63:0] tval;

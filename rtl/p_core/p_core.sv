@@ -375,6 +375,29 @@ module p_core
       .flush_lq, .flush_sq, .all_free(rn_all_free)
   );
 
+  // Loads that were too early once wait from then on, until all is forgotten.
+  logic [WAIT_DEPTH-1:0] ld_waits;
+  logic [WAIT_AGE-1:0] ld_wait_age;
+  logic [$clog2(WAIT_DEPTH)-1:0] wait_at;
+  /* verilator lint_off UNUSEDSIGNAL */
+  function automatic logic [$clog2(WAIT_DEPTH)-1:0] wait_index(input logic [63:1] pc);
+    return pc[1+:$clog2(WAIT_DEPTH)] ^ pc[1+$clog2(WAIT_DEPTH)+:$clog2(WAIT_DEPTH)];
+  endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      ld_waits    <= '0;
+      ld_wait_age <= '0;
+    end else begin
+      ld_wait_age <= ld_wait_age + 1'b1;
+      if (ld_wait_age == '1) ld_waits <= '0;
+      if (replay) ld_waits[wait_at] <= 1'b1;
+    end
+  end
+
+  assign wait_at = wait_index(c_ent[0].pc[63:1]);
+  logic early;  // a load has to run again
+  rob_id_t early_rob;
   iq_tag_t [DW-1:0] q_tag;
   int_op_t [DW-1:0] q_int;
   mem_op_t [DW-1:0] q_mem;
@@ -406,6 +429,7 @@ module p_core
       q_mem[i].funct5     = u[i].instr[31:27];
       q_mem[i].lq         = lq_id[i];
       q_mem[i].sq         = sq_id[i];
+      q_mem[i].wait_      = ld_waits[wait_index(u[i].pc[63:1])];
     end
   end
 
@@ -855,7 +879,7 @@ module p_core
       .FILLS(5)
   ) u_lsu (
       .clk, .rst_n, .flush, .flush_lq, .flush_sq, .rob_head,
-      .room(ls_room), .lq_tail, .sq_tail, .disp_load(go & is_load), .disp_store(go & is_store),
+      .room(ls_room), .lq_tail, .sq_tail, .disp_load(go & is_load), .disp_store(go & is_store), .early, .early_rob,
       .disp_ps2(ps2), .disp_rdy2(rdy2), .disp_rob(rob_id), .wake_valid, .wake_preg,
       .sd_preg, .sd_data(r_b[MP]), .sd_done, .sd_done_rob,
       .agu_try(m_try[LPORTS-1:0]), .agu_valid(m_go[LPORTS-1:0]), .agu_op(m_op[LPORTS-1:0]),
@@ -895,7 +919,7 @@ module p_core
   // -------------------------------------------------------------- exceptions
   // Only the oldest pending exception matters; it is taken at commit.
   exc_t exc, exc_n, d_exc;
-  localparam int unsigned CN = LPORTS + BPORTS + 2;
+  localparam int unsigned CN = LPORTS + BPORTS + 3;
   exc_t [CN-1:0] cand;  // from the pipes, and the one that is pending already
   logic [CN-1:0] oldest;
 
@@ -934,6 +958,9 @@ module p_core
     cand[BPORTS+:LPORTS+1] = mq_exc;
     for (int m = 0; m <= LPORTS; m++) cand[BPORTS+m].valid = mq_end[m] && mq_exc[m].valid && !killed(flush, mq_rob[m], rob_head);
 
+    cand[CN-2].valid  = early && !(exc.valid && exc.rob == early_rob);
+    cand[CN-2].replay = 1'b1;
+    cand[CN-2].rob    = early_rob;
     cand[CN-1]    = exc;
     if (killed(flush, exc.rob, rob_head)) cand[CN-1].valid = 1'b0;
 
@@ -957,7 +984,7 @@ module p_core
   logic [$clog2(DW+1)-1:0] c_num;  // instructions that commit
   rob_ent_t [DW-1:0] rob_new;
   rob_id_t [DW-1:0] c_rob;
-  logic trap, commit_flush, cf_valid, instret_written;
+  logic trap, replay, commit_flush, cf_valid, instret_written;
   logic [63:0] trap_vector, mepc, sepc, cf_pc;
 
   always_comb begin
@@ -991,10 +1018,11 @@ module p_core
   always_comb begin
     logic ready0, more;
     ready0     = rob_count != '0 && done[rob_head[RobW-1:0]] && !cf_valid;
-    trap       = ready0 && exc.valid && exc.rob == rob_head;
-    c_valid[0] = ready0 && !trap;
+    trap       = ready0 && exc.valid && exc.rob == rob_head && !exc.replay;
+    replay     = ready0 && exc.valid && exc.rob == rob_head && exc.replay;
+    c_valid[0] = ready0 && !trap && !replay;
     // The others may be on the wrong path of a branch that was just resolved.
-    more = ready0 && !trap;
+    more = c_valid[0];
     for (int i = 1; i < DW; i++) begin
       more = more && rob_count > rob_id_t'(i) && done[c_rob[i][RobW-1:0]]
           && !(exc.valid && exc.rob == c_rob[i])
@@ -1025,14 +1053,14 @@ module p_core
 
   assign ic_inval     = c_valid[0] && c_ent[0].fence_i;
   // Takes effect one cycle later, like a mispredicted branch. Nothing commits then.
-  assign commit_flush = trap || (c_valid[0] && (c_ent[0].mret || c_ent[0].sret || c_ent[0].resync));
+  assign commit_flush = trap || replay || (c_valid[0] && (c_ent[0].mret || c_ent[0].sret || c_ent[0].resync));
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) cf_valid <= 1'b0;
     else cf_valid <= commit_flush;
   end
   always_ff @(posedge clk) begin
-    cf_pc <= trap ? trap_vector : c_ent[0].mret ? mepc : c_ent[0].sret ? sepc : c_ent[0].pc + 64'd4;
+    cf_pc <= trap ? trap_vector : replay ? c_ent[0].pc : c_ent[0].mret ? mepc : c_ent[0].sret ? sepc : c_ent[0].pc + 64'd4;
   end
   always_comb begin
     flush.valid = cf_valid || br.valid;
