@@ -5,25 +5,33 @@
 #   soc_sync   litmus tests, locks, queues and more, written in C
 #   soc_rand   random programs on all harts, checked against the memory model
 #   soc_boot   from the boot ROM, over the serial port, with interrupts from the PLIC
+#   soc_gpu    a CPU core gives kernels to the GPU while the others read the results
 #   soc_share  how much do cores that work at the same time slow each other? (no test)
 #   soc_bench  one core in the SoC: what does the way to the shared L2 cost?
 #
 # full: two P-cores, four E-cores and all caches. small: caches so small that lines
 # leave them all the time, and a slow memory. In the others hart 0 is a P-core or an E-core.
 SOC_full  :=
-SOC_small := -GPCORES=2 -GECORES=2 -GBANKS=2 -GL2_SETS=4 -GL2_WAYS=2 -GL3_SETS=8 -GL3_WAYS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
-SOC_pe    := -GBOOT_ROM=0 -GPCORES=1 -GECORES=1 -GBANKS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
-SOC_ee    := -GBOOT_ROM=0 -GPCORES=0 -GECORES=2 -GBANKS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
-SOC_1p    := -GPCORES=1 -GECORES=0
-SOC_1e    := -GPCORES=0 -GECORES=1
+SOC_small := -GPCORES=2 -GECORES=2 -GBANKS=2 -GCHANNELS=2 -GL2_SETS=4 -GL2_WAYS=2 -GL3_SETS=8 -GL3_WAYS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
+SOC_pe    := -GBOOT_ROM=0 -GPCORES=1 -GECORES=1 -GBANKS=4 -GCHANNELS=1 -GMEM_LATENCY=5 -GMEM_STALL=1
+SOC_ee    := -GBOOT_ROM=0 -GPCORES=0 -GECORES=2 -GBANKS=4 -GCHANNELS=2 -GMEM_LATENCY=5 -GMEM_STALL=1
+# With the GPU: two of its cores and small caches, all eight of them, and everything
+SOC_gs    := -GBOOT_ROM=0 -GPCORES=1 -GECORES=1 -GGCORES=2 -GBANKS=2 -GCHANNELS=1 -GL2_SETS=4 -GL2_WAYS=2 -GL3_SETS=8 -GL3_WAYS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
+SOC_g8    := -GBOOT_ROM=0 -GPCORES=0 -GECORES=2 -GGCORES=8
+SOC_all   := -GGCORES=8
+SOC_1p    := -GPCORES=1 -GECORES=0 -GCHANNELS=1
+SOC_1e    := -GPCORES=0 -GECORES=1 -GCHANNELS=1
 SOC_HARTS_full  := 6
 SOC_HARTS_small := 4
 SOC_HARTS_pe    := 2
 SOC_HARTS_ee    := 2
+SOC_HARTS_gs    := 2
+SOC_HARTS_g8    := 2
+SOC_HARTS_all   := 6
 
 SOC_ONLY := $(addprefix $(ROOT)/rtl/soc/,s_pkg.sv s_map.sv s_l2.sv s_port.sv s_soc.sv s_axi.sv s_plic.sv s_uart.sv \
               s_bootrom.sv s_periph.sv s_top.sv)
-SOC_RTL  := $(P_RTL) $(filter-out $(SHARED_RTL),$(E_RTL)) $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_ucache.sv rv_clint.sv) $(SOC_ONLY)
+SOC_RTL  := $(filter-out $(SHARED_RTL) %rv_mem_arb.sv,$(GPU_RTL)) $(P_RTL) $(filter-out $(SHARED_RTL),$(E_RTL)) $(addprefix $(ROOT)/rtl/shared/,rv_mem_arb.sv rv_ucache.sv rv_clint.sv) $(SOC_ONLY)
 SOC_TB   := $(addprefix $(ROOT)/tb/,axi_mem.sv soc/tb_top.sv sim_main.cpp)
 # With two P-cores Verilator believes that names in their modules hide each other.
 $(BUILD)/soc_%/Vtb_top: $(SOC_RTL) $(SOC_TB)
@@ -32,8 +40,8 @@ $(BUILD)/soc_%/Vtb_top: $(SOC_RTL) $(SOC_TB)
 
 SOC_SRC   := $(ROOT)/tests/soc
 SOC_SEEDS ?= 1:300
-.PHONY: soc soc_riscv soc_sync soc_rand soc_boot soc_bench soc_share
-soc: soc_riscv soc_sync soc_rand soc_boot soc_bench
+.PHONY: soc soc_riscv soc_sync soc_rand soc_boot soc_gpu soc_bench soc_share
+soc: soc_riscv soc_sync soc_rand soc_boot soc_gpu soc_bench
 
 SOC_CONF := full small pe ee
 soc_rand: $(SOC_CONF:%=$(BUILD)/soc_%/Vtb_top)
@@ -81,11 +89,30 @@ soc_boot: $(foreach c,$(SOC_CONF),$(BUILD)/soc_$(c)/Vtb_top $(BUILD)/soc_prog/bo
 	  '$(BUILD)/soc_{}/Vtb_top $(BUILD)/soc_prog/boot_{} +uart +echo +max-cycles=20000000 > $(BUILD)/soc_prog/boot_{}.log 2>&1; echo "exit $$?" >> $(BUILD)/soc_prog/boot_{}.log'
 	@for t in $(SOC_CONF); do echo "== boot_$$t"; cat $(BUILD)/soc_prog/boot_$$t.log; done
 	@for t in $(SOC_CONF); do grep -q '^exit 0$$' $(BUILD)/soc_prog/boot_$$t.log || exit 1; done
-	@for t in full small; do for w in '^S1-3 Henosis' '^serial port works$$' '^ABCDEFGHIJKLMNOPQRST'; do \
+	@for t in full small; do for w in '^S1-4 Henosis' '^serial port works$$' '^ABCDEFGHIJKLMNOPQRST'; do \
 	  grep -q "$$w" $(BUILD)/soc_prog/boot_$$t.log || { echo "boot_$$t: $$w is not on the serial line"; exit 1; }; done; done
 
 soc_share: $(BUILD)/soc_full/Vtb_top $(BUILD)/soc_prog/share_full
 	$(BUILD)/soc_full/Vtb_top $(BUILD)/soc_prog/share_full +max-cycles=30000000
+
+# Programs of the GPU, started by hart 0 while the others work on the same lines
+SOC_GCONF := gs g8 all
+SOC_GPROG := cores stream $(GPU_KERNELS)
+SOC_GOUT  := $(BUILD)/soc_gpu
+$(SOC_GOUT)/cores.S $(SOC_GOUT)/stream.S: $(SOC_GOUT)/%.S: $(SOC_SRC)/gpu/%.s $(GPU_ASM) $(ROOT)/tools/gpu/embed.py $(GPU_T)/kernels/gpu.s
+	@mkdir -p $(@D)
+	python3 $(ROOT)/tools/gpu/embed.py $< -I $(GPU_T)/kernels -o $@
+$(GPU_KERNELS:%=$(SOC_GOUT)/%.S): $(SOC_GOUT)/%.S: $(GPU_T)/kernels/%.s $(GPU_ASM) $(ROOT)/tools/gpu/embed.py $(GPU_T)/kernels/gpu.s $(GPU_HOST:%=$(GPU_OUT)/want/%)
+	@mkdir -p $(@D)
+	python3 $(ROOT)/tools/gpu/embed.py $< -o $@ $(if $(filter $*,$(GPU_HOST)),--want $(GPU_OUT)/want/$*)
+define SOC_GPU_PROGRAM
+$(SOC_GOUT)/$(1)_$(2): $(SOC_GOUT)/$(1).S $(SOC_SRC)/gpu.c $(SOC_SRC)/crt.S $(SOC_SRC)/soc.h $(SOC_SRC)/soc.ld
+	$(SOC_GCC) -Wl,--section-start=.gpu=0x80100000 -DHARTS=$(SOC_HARTS_$(2)) $(if $(filter cores,$(1)),-DCORES_TEST) \
+	  $(SOC_SRC)/crt.S $(SOC_SRC)/gpu.c $$< -lgcc -o $$@
+endef
+$(foreach p,$(SOC_GPROG),$(foreach c,$(SOC_GCONF),$(eval $(call SOC_GPU_PROGRAM,$(p),$(c)))))
+soc_gpu: $(SOC_GCONF:%=$(BUILD)/soc_%/Vtb_top) $(foreach c,$(SOC_GCONF),$(SOC_GPROG:%=$(SOC_GOUT)/%_$(c)))
+	python3 $(SOC_SRC)/run_gpu.py --build $(BUILD) --jobs $(JOBS) --programs '$(SOC_GPROG)' $(SOC_GCONF)
 
 SOC_ISA := soc_riscv_pe soc_riscv_ee
 .PHONY: $(SOC_ISA)

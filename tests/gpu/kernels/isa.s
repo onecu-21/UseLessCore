@@ -206,7 +206,7 @@ main:
   movs r10, arg
   is   r10, 0x1234
   movs r10, hart
-  ucmp.lt p1, r10, #256
+  ucmp.lt p1, r10, #2048        ; 8 cores have so many
   true p1
   movs r10, cycle
   movs r11, cycle

@@ -9,7 +9,9 @@ module s_soc
 #(
     parameter int unsigned PCORES  = 2,
     parameter int unsigned ECORES  = 4,
+    parameter int unsigned GCORES  = 0,    // others that use the memory: the cores of the GPU
     parameter int unsigned BANKS   = 8,    // of the L2 and L3, see s_l2
+    parameter int unsigned CHANNELS = 1,   // of the memory, see s_l2
     parameter int unsigned L2_SETS = 128,
     parameter int unsigned L2_WAYS = 8,
     parameter int unsigned L3_SETS = 256,
@@ -21,7 +23,8 @@ module s_soc
     parameter logic [63:0] ROM_SIZE = RAM_SIZE,
     parameter regions_t IO_BASE  = {IO_REGIONS{64'h0200_0000}},
     parameter regions_t IO_SIZE  = {IO_REGIONS{64'h1_0000}},
-    localparam int unsigned HARTS   = PCORES + ECORES
+    localparam int unsigned HARTS   = PCORES + ECORES,
+    localparam int unsigned GPORTS  = GCORES != 0 ? GCORES : 1
 ) (
     input  logic clk,
     input  logic rst_n,
@@ -32,15 +35,26 @@ module s_soc
     input  logic [HARTS-1:0] irq_s_ext,
     input  logic [63:0]      mtime,
 
-    // Memory: one response for every request, in order
-    output logic        m_req_valid,
-    input  logic        m_req_ready,
-    output logic        m_req_we,
-    output logic [63:0] m_req_addr,
-    output logic [63:0] m_req_wdata,
-    output logic [ 7:0] m_req_wstrb,
-    input  logic        m_rsp_valid,
-    input  logic [63:0] m_rsp_rdata,
+    // The cores of the GPU: reads and writes, one response for each, in order. Nobody
+    // tells them about writes of others.
+    input  logic [GPORTS-1:0]       g_req_valid,
+    output logic [GPORTS-1:0]       g_req_ready,
+    input  logic [GPORTS-1:0]       g_req_we,
+    input  logic [GPORTS-1:0][63:0] g_req_addr,
+    input  logic [GPORTS-1:0][63:0] g_req_wdata,
+    input  logic [GPORTS-1:0][ 7:0] g_req_wstrb,
+    output logic [GPORTS-1:0]       g_rsp_valid,
+    output logic [GPORTS-1:0][63:0] g_rsp_rdata,
+
+    // Memory, for each channel: one response for every request, in order
+    output logic [CHANNELS-1:0]       m_req_valid,
+    input  logic [CHANNELS-1:0]       m_req_ready,
+    output logic [CHANNELS-1:0]       m_req_we,
+    output logic [CHANNELS-1:0][63:0] m_req_addr,
+    output logic [CHANNELS-1:0][63:0] m_req_wdata,
+    output logic [CHANNELS-1:0][ 7:0] m_req_wstrb,
+    input  logic [CHANNELS-1:0]       m_rsp_valid,
+    input  logic [CHANNELS-1:0][63:0] m_rsp_rdata,
 
     // Devices: the same, but only one request at a time. For reads the strobes are the
     // bytes that are wanted; an instruction fetch wants all, whatever they say.
@@ -128,10 +142,35 @@ module s_soc
     );
   end
 
+  // The harts come first, then the GPU.
+  localparam int unsigned N = HARTS + GCORES;
+  logic [N-1:0] a_valid, a_ready, a_rsp;
+  logic [N-1:0][63:0] a_rdata;
+  req_t [N-1:0] a_req;
+  assign {a_valid[HARTS-1:0], a_req[HARTS-1:0]}  = {l_valid, req};
+  assign {l_ready, l_rsp, l_rdata} = {a_ready[HARTS-1:0], a_rsp[HARTS-1:0], a_rdata[HARTS-1:0]};
+  if (GCORES != 0) begin : g_gpu
+    logic [GCORES-1:0] unused;
+    always_comb
+      for (int g = 0; g < GCORES; g++) begin
+        a_valid[HARTS+g] = g_req_valid[g];
+        a_req[HARTS+g]   = '{we: g_req_we[g], atomic: 1'b0, funct5: '0, track: 1'b0, addr: g_req_addr[g][ADDR_W-1:3],
+                             wdata: g_req_wdata[g], wstrb: g_req_wstrb[g]};
+        g_req_ready[g]   = a_ready[HARTS+g];
+        g_rsp_valid[g]   = a_rsp[HARTS+g];
+        g_rsp_rdata[g]   = a_rdata[HARTS+g];
+        unused[g]        = &{1'b0, g_req_addr[g][63:ADDR_W], g_req_addr[g][2:0]};
+      end
+  end else begin : g_no_gpu
+    logic unused;
+    assign unused = &{1'b0, g_req_valid, g_req_we, g_req_addr, g_req_wdata, g_req_wstrb};
+    assign {g_req_ready, g_rsp_valid, g_rsp_rdata} = '0;
+  end
+
   s_l2 #(
-      .CORES(HARTS), .OTHERS(0), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS)
+      .CORES(HARTS), .OTHERS(GCORES), .BANKS(BANKS), .CHANNELS(CHANNELS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS)
   ) u_l2 (
-      .clk, .rst_n, .req_valid(l_valid), .req_ready(l_ready), .req, .rsp_valid(l_rsp), .rsp_rdata(l_rdata),
+      .clk, .rst_n, .req_valid(a_valid), .req_ready(a_ready), .req(a_req), .rsp_valid(a_rsp), .rsp_rdata(a_rdata),
       .prb_valid, .prb_ready, .prb_line,
       .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid, .m_rsp_rdata
   );

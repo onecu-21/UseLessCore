@@ -11,6 +11,7 @@ module tb_l2;
   parameter int unsigned CORES = 3;
   parameter int unsigned OTHERS = 2;
   parameter int unsigned BANKS = 4;
+  parameter int unsigned CHANNELS = 1;
   parameter int unsigned MEM_LAT = 20;
   parameter int unsigned MEM_STALL = 0;
   parameter int unsigned SMALL = 1;
@@ -27,25 +28,33 @@ module tb_l2;
   logic [N-1:0][63:0] rsp_rdata;
   logic [CORES-1:0] prb_valid, prb_ready;
   logic [CORES-1:0][39:6] prb_line;
-  logic m_req_valid, m_req_ready, m_req_we, m_rsp_valid, err;
-  logic [63:0] m_req_addr, m_req_wdata, m_rsp_rdata;
-  logic [7:0] m_req_wstrb;
+  logic [CHANNELS-1:0] m_req_valid, m_req_ready, m_req_we, m_rsp_valid, err;
+  logic [CHANNELS-1:0][63:0] m_req_addr, m_req_wdata, m_rsp_rdata;
+  logic [CHANNELS-1:0][7:0] m_req_wstrb;
   s_l2 #(
-      .CORES(CORES), .OTHERS(OTHERS), .BANKS(BANKS), .L2_SETS(SMALL != 0 ? 4 : 128), .L2_WAYS(SMALL != 0 ? 2 : 8),
+      .CORES(CORES), .OTHERS(OTHERS), .BANKS(BANKS), .CHANNELS(CHANNELS), .L2_SETS(SMALL != 0 ? 4 : 128), .L2_WAYS(SMALL != 0 ? 2 : 8),
       .L3_SETS(SMALL != 0 ? 8 : 256), .L3_WAYS(SMALL != 0 ? 4 : 16), .SLOTS(SMALL != 0 ? 8 : 32)
   ) u (.*);
-  logic aw_valid, aw_ready, w_valid, w_ready, w_last, b_valid, b_ready, ar_valid, ar_ready, r_valid, r_ready, r_last;
-  logic [39:0] aw_addr, ar_addr;
-  logic [7:0] aw_len, ar_len, w_strb;
-  logic [2:0] aw_size, ar_size;
-  logic [1:0] aw_burst, ar_burst, b_resp, r_resp;
-  logic [63:0] w_data, r_data;
-  s_axi u_axi (
-      .clk, .rst_n, .req_valid(m_req_valid), .req_ready(m_req_ready), .req_we(m_req_we), .req_addr(m_req_addr),
-      .req_wdata(m_req_wdata), .req_wstrb(m_req_wstrb), .rsp_valid(m_rsp_valid), .rsp_rdata(m_rsp_rdata), .error(err), .*
-  );
+  logic [CHANNELS-1:0] aw_valid, aw_ready, w_valid, w_ready, w_last, b_valid, b_ready, ar_valid, ar_ready, r_valid, r_ready, r_last;
+  logic [CHANNELS-1:0][39:0] aw_addr, ar_addr;
+  logic [CHANNELS-1:0][7:0] aw_len, ar_len, w_strb;
+  logic [CHANNELS-1:0][2:0] aw_size, ar_size;
+  logic [CHANNELS-1:0][1:0] aw_burst, ar_burst, b_resp, r_resp;
+  logic [CHANNELS-1:0][63:0] w_data, r_data;
+  for (genvar c = 0; c < CHANNELS; c++) begin : g_axi
+    s_axi u_axi (
+        .clk, .rst_n, .req_valid(m_req_valid[c]), .req_ready(m_req_ready[c]), .req_we(m_req_we[c]), .req_addr(m_req_addr[c]),
+        .req_wdata(m_req_wdata[c]), .req_wstrb(m_req_wstrb[c]), .rsp_valid(m_rsp_valid[c]), .rsp_rdata(m_rsp_rdata[c]),
+        .error(err[c]),
+        .aw_valid(aw_valid[c]), .aw_ready(aw_ready[c]), .aw_addr(aw_addr[c]), .aw_len(aw_len[c]), .aw_size(aw_size[c]),
+        .aw_burst(aw_burst[c]), .w_valid(w_valid[c]), .w_ready(w_ready[c]), .w_data(w_data[c]), .w_strb(w_strb[c]),
+        .w_last(w_last[c]), .b_valid(b_valid[c]), .b_ready(b_ready[c]), .b_resp(b_resp[c]), .ar_valid(ar_valid[c]),
+        .ar_ready(ar_ready[c]), .ar_addr(ar_addr[c]), .ar_len(ar_len[c]), .ar_size(ar_size[c]), .ar_burst(ar_burst[c]),
+        .r_valid(r_valid[c]), .r_ready(r_ready[c]), .r_data(r_data[c]), .r_resp(r_resp[c]), .r_last(r_last[c])
+    );
+  end
   axi_mem #(
-      .SIZE_WORDS(WORDS), .LATENCY(MEM_LAT), .STALL(MEM_STALL)
+      .SIZE_WORDS(WORDS), .LATENCY(MEM_LAT), .STALL(MEM_STALL), .CHANNELS(CHANNELS)
   ) u_mem (.*);
 
   typedef struct packed {
@@ -174,7 +183,7 @@ module tb_l2;
   end
 
   always @(posedge clk) if (rst_n) begin
-    if (err) fail("bad address");
+    if (err != '0) fail("bad address");
     // Answers, in the order of the requests
     for (int n = 0; n < N; n++) begin
       if (rsp_valid[n]) begin

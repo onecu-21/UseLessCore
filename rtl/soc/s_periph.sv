@@ -1,5 +1,6 @@
 // The devices of the SoC on the port of s_soc: boot ROM, CLINT, PLIC and serial port,
-// at the addresses in s_map.
+// at the addresses in s_map, and the way to the registers of the GPU. Those have 4 bytes
+// each, and an access should have the same size.
 //
 // A request is answered in the next cycle. Registers that do not exist read as 0, and
 // writes to them, or to the ROM, do nothing.
@@ -22,9 +23,15 @@ module s_periph
     output logic        rsp_valid,
     output logic [63:0] rsp_rdata,
 
-    input  logic [SOURCES-1:1] ext_irq,  // number UART_IRQ is not used
+    input  logic [SOURCES-1:1] ext_irq,  // the numbers UART_IRQ and GPU_IRQ are not used
     input  logic        uart_rx,
     output logic        uart_tx,
+
+    output logic        gpu_we,
+    output logic [ 3:0] gpu_addr,
+    output logic [31:0] gpu_wdata,
+    input  logic [31:0] gpu_rdata,
+    input  logic        gpu_irq,
 
     output logic [HARTS-1:0] irq_m_soft,
     output logic [HARTS-1:0] irq_m_timer,
@@ -33,12 +40,13 @@ module s_periph
     output logic [63:0]      mtime
 );
   import s_map::*;
-  logic is_rom, is_clint, is_plic, is_uart, uart_irq;
+  logic is_rom, is_clint, is_plic, is_uart, is_gpu, uart_irq;
   logic [63:0] rom_data, clint_data, plic_data, uart_data;
   logic [SOURCES-1:1] irq;
   assign is_rom   = req_valid && in_region(req_addr, ROM_BASE, ROM_SIZE);
   assign is_clint = req_valid && in_region(req_addr, CLINT_BASE, CLINT_SIZE);
   assign is_plic  = req_valid && in_region(req_addr, PLIC_BASE, PLIC_SIZE);
+  assign is_gpu   = req_valid && in_region(req_addr, GPU_BASE, GPU_SIZE) && req_addr[11:6] == '0;
   assign is_uart  = req_valid && in_region(req_addr, UART_BASE, UART_SIZE) && req_addr[11:3] == '0;
 
   s_bootrom #(
@@ -55,6 +63,7 @@ module s_periph
   always_comb begin
     irq           = ext_irq;
     irq[UART_IRQ] = uart_irq;
+    irq[GPU_IRQ]  = gpu_irq;
   end
   s_plic #(
       .SOURCES(SOURCES), .HARTS(HARTS)
@@ -67,10 +76,15 @@ module s_periph
       .rx(uart_rx), .tx(uart_tx), .irq(uart_irq)
   );
 
+  assign gpu_we    = is_gpu && req_we;
+  assign gpu_addr  = {req_addr[5:3], req_strb[3:0] == '0};
+  assign gpu_wdata = gpu_addr[0] ? req_wdata[63:32] : req_wdata[31:0];
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) rsp_valid <= 1'b0;
     else rsp_valid <= req_valid;
   end
   always_ff @(posedge clk)
-    rsp_rdata <= is_rom ? rom_data : is_clint ? clint_data : is_plic ? plic_data : is_uart ? uart_data : '0;
+    rsp_rdata <= is_rom ? rom_data : is_clint ? clint_data : is_plic ? plic_data : is_uart ? uart_data
+               : is_gpu ? {2{gpu_rdata}} : '0;
 endmodule

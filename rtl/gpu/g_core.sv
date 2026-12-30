@@ -19,6 +19,7 @@ module g_core
     input  logic                    clk,
     input  logic                    rst_n,
     input  logic                    clear,    // empty the caches; only while idle
+    input  logic [31:0]             hart_base,  // number of the first hardware thread
 
     input  logic                    start_valid,
     output logic                    start_ready,
@@ -91,7 +92,7 @@ module g_core
     g_ve #(
         .WARPS(WARPS), .LANES(LANES), .MEM_BASE(MEM_BASE), .MEM_BITS(MEM_BITS)
     ) u_ve (
-        .clk, .rst_n, .hart_base(32'(e * WARPS * LANES)),
+        .clk, .rst_n, .hart_base(hart_base + 32'(e * WARPS * LANES)),
         .start_valid(start_valid && chosen == IdW'(e)), .start_ready(e_ready[e]), .start_pc, .start_gid,
         .start_mask, .arg, .count, .idle(e_idle[e]),
         .i_req_valid(i_valid), .i_req_ready(i_ready), .i_req_err(i_err), .i_req_addr(i_addr),

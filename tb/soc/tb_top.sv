@@ -7,10 +7,13 @@
 //   +uart, +echo   print the serial output; answer it, see below
 //   +stats         cycles, and instructions of each hart
 //   +stats2        also events that say something about the coherence
+//   +stats3        words that the L2 and the memory moved while the GPU was busy
 module tb_top #(
     parameter int unsigned PCORES      = 2,
     parameter int unsigned ECORES      = 4,
+    parameter int unsigned GCORES      = 0,
     parameter int unsigned BANKS       = 8,
+    parameter int unsigned CHANNELS    = 1,
     parameter int unsigned L2_SETS     = 128,
     parameter int unsigned L2_WAYS     = 8,
     parameter int unsigned L3_SETS     = 256,
@@ -27,19 +30,19 @@ module tb_top #(
 );
   localparam int unsigned HARTS = PCORES + ECORES;
 
-  logic aw_valid, aw_ready, w_valid, w_ready, w_last, b_valid, b_ready, ar_valid, ar_ready, r_valid, r_ready, r_last;
-  logic [39:0] aw_addr, ar_addr;
-  logic [7:0] aw_len, ar_len, w_strb;
-  logic [2:0] aw_size, ar_size;
-  logic [1:0] aw_burst, ar_burst, b_resp, r_resp;
-  logic [63:0] w_data, r_data;
+  logic [CHANNELS-1:0] aw_valid, aw_ready, w_valid, w_ready, w_last, b_valid, b_ready, ar_valid, ar_ready, r_valid, r_ready, r_last;
+  logic [CHANNELS-1:0][39:0] aw_addr, ar_addr;
+  logic [CHANNELS-1:0][7:0] aw_len, ar_len, w_strb;
+  logic [CHANNELS-1:0][2:0] aw_size, ar_size;
+  logic [CHANNELS-1:0][1:0] aw_burst, ar_burst, b_resp, r_resp;
+  logic [CHANNELS-1:0][63:0] w_data, r_data;
   logic uart_rx, uart_tx, mem_error;
   s_top #(
-      .PCORES(PCORES), .ECORES(ECORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS),
+      .PCORES(PCORES), .ECORES(ECORES), .GCORES(GCORES), .BANKS(BANKS), .CHANNELS(CHANNELS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS),
       .RESET_PC(BOOT_ROM != 0 ? s_map::ROM_BASE : 64'h8000_0000)
   ) u_top (.ext_irq, .*);
   axi_mem #(
-      .LATENCY(MEM_LATENCY), .STALL(MEM_STALL)
+      .LATENCY(MEM_LATENCY), .STALL(MEM_STALL), .CHANNELS(CHANNELS)
   ) u_mem (.*);
   assert property (@(posedge clk) disable iff (!rst_n) !mem_error);
 
@@ -196,7 +199,25 @@ module tb_top #(
                 u_top.u_soc.u_l2.g_bank[b].u_l2.s1_wstrb);
   end
 
+  // While the GPU works: requests to the banks by its cores and by the harts, words of the
+  // memory port, and cycles in which some core of the GPU waits for the L2
+  longint gb_cycles = 0, gb_gpu = 0, gb_harts = 0, gb_mem_r = 0, gb_mem_w = 0, gb_wait = 0;
+  if (GCORES != 0) begin : g_gb
+    always_ff @(posedge clk)
+      if (rst_n && u_top.g_gpu.u_gpu.busy) begin
+        gb_cycles <= gb_cycles + 1;
+        gb_gpu    <= gb_gpu + longint'($countones(u_top.g_req_valid & u_top.g_req_ready));
+        gb_harts  <= gb_harts + longint'($countones(u_top.u_soc.l_valid & u_top.u_soc.l_ready));
+        gb_wait   <= gb_wait + longint'($countones(u_top.g_req_valid & ~u_top.g_req_ready));
+        gb_mem_r  <= gb_mem_r + longint'($countones(r_valid & r_ready));
+        gb_mem_w  <= gb_mem_w + longint'($countones(w_valid & w_ready));
+      end
+  end
+
   final begin
+    if ($test$plusargs("stats3"))
+      $display("GPU busy %0d cycles: %0d words of the GPU (%0d waits), %0d of the harts, memory %0d read %0d written", gb_cycles,
+               gb_gpu, gb_wait, gb_harts, gb_mem_r, gb_mem_w);
     for (int h = 0; h < HARTS; h++) if (trace_fd[h] != 0) $fclose(trace_fd[h]);
     if (write_fd != 0) $fclose(write_fd);
     if ($test$plusargs("stats")) begin
