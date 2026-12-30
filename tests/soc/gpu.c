@@ -131,6 +131,7 @@ static void cores(void) {
   // Faults
   check("fault of a store", run((uintptr_t)gpu_outside, 0, 3000), 5 << 1);
   check("thread of the fault", GPU[FAULT_GID], 777);
+  check("instructions of all cores", GPU[THREAD_INSTRS], 3 * 3000 + 2);
   check("fault of a load", run((uintptr_t)gpu_device, 0, 1), 4 << 1);
   check("PC of the fault", GPU[FAULT_PC], (uintptr_t)gpu_device + 8);
   check("no fault", run(l->code, 1, 1), 0);
