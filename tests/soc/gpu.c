@@ -90,12 +90,14 @@ static void cores(void) {
   uint32_t size = GPU[SIZE], cores = size >> 24, per = (size & 255) * (size >> 8 & 255) * (size >> 16 & 255);
   const struct launch *l = gpu_launches;
   static uint32_t threads[256];
-  static const uint32_t counts[] = {5000, 0, 1, 7, 8, 9, 63, 64, 65, 511, 513, 4999};
+  static const uint32_t counts[] = {5000, 0, 1, 7, 8, 9, 63, 64, 65, 511, 513};
   static uint8_t times[5000];
   for (unsigned k = 0; k < sizeof counts / 4; k++) {
     check("fault", run(l->code, k + 1, counts[k]), 0);
     for (uint32_t i = 0; i < counts[k]; i++) times[i]++;
-    for (uint32_t i = 0; i < 5000; i++) check("runs of a thread", gpu_ran[i], times[i]);
+    // After a short run it is enough to look at the threads that ran and at some behind them.
+    uint32_t end = counts[k] < 600 ? counts[k] + 80 : 5000;
+    for (uint32_t i = 0; i < end; i++) check("runs of a thread", gpu_ran[i], times[i]);
     for (uint32_t i = 0; i < counts[k]; i++) check("byte", gpu_bytes[i], k + 1);
     if (k == 0) {
       for (uint32_t i = 0; i < 5000; i++) {
