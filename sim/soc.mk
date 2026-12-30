@@ -89,7 +89,7 @@ soc_boot: $(foreach c,$(SOC_CONF),$(BUILD)/soc_$(c)/Vtb_top $(BUILD)/soc_prog/bo
 	  '$(BUILD)/soc_{}/Vtb_top $(BUILD)/soc_prog/boot_{} +uart +echo +max-cycles=20000000 > $(BUILD)/soc_prog/boot_{}.log 2>&1; echo "exit $$?" >> $(BUILD)/soc_prog/boot_{}.log'
 	@for t in $(SOC_CONF); do echo "== boot_$$t"; cat $(BUILD)/soc_prog/boot_$$t.log; done
 	@for t in $(SOC_CONF); do grep -q '^exit 0$$' $(BUILD)/soc_prog/boot_$$t.log || exit 1; done
-	@for t in full small; do for w in '^S1-3 Henosis' '^serial port works$$' '^ABCDEFGHIJKLMNOPQRST'; do \
+	@for t in full small; do for w in '^S1-4 Henosis' '^serial port works$$' '^ABCDEFGHIJKLMNOPQRST'; do \
 	  grep -q "$$w" $(BUILD)/soc_prog/boot_$$t.log || { echo "boot_$$t: $$w is not on the serial line"; exit 1; }; done; done
 
 soc_share: $(BUILD)/soc_full/Vtb_top $(BUILD)/soc_prog/share_full

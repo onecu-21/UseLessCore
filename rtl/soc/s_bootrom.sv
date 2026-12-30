@@ -22,7 +22,7 @@ module s_bootrom #(
       5'd12: data = 64'hfe0314e300000393;
       5'd13: data = 64'h0010029300000593;
       5'd14: data = 64'h0002806701f29293;
-      5'd15: data = 64'h6e654820332d3153;
+      5'd15: data = 64'h6e654820342d3153;
       5'd16: data = 64'h00000a0d7369736f;
       5'd31: data = 64'(UART_DIV);
       default: data = '0;

@@ -13,6 +13,7 @@
 #define THRESHOLD(c) (*(vu32 *)(PLIC + 0x200000 + 0x1000 * (c)))
 #define CLAIM(c) (*(vu32 *)(PLIC + 0x200004 + 0x1000 * (c)))
 #define LINES (*(vu64 *)0x10000)  // the testbench takes the interrupt lines from here
+#define FREE(s) ((s) != 9 && (s) != 10)  // those of the GPU and of the serial port are not ours
 enum { RBR, IER, IIR, LCR, MCR, LSR, MSR, SCR };
 
 static void check(const char *what, uint64_t got, uint64_t want) {
@@ -238,18 +239,18 @@ static void plic(void) {
   // Without interrupts to the hart: the order of claims
   static const uint8_t prio[32] = {0, 3, 7, 1, 3, 0, 7, 2, 5, 3, 0, 1, 6, 6, 4};
   uint32_t all = 0;
-  for (int s = 1; s < 15; s++) if (s != 10) PRIO(s) = prio[s], all |= 1u << s;
-  for (int s = 1; s < 15; s++) if (s != 10) check("priority", PRIO(s), prio[s]);
+  for (int s = 1; s < 15; s++) if (FREE(s)) PRIO(s) = prio[s], all |= 1u << s;
+  for (int s = 1; s < 15; s++) if (FREE(s)) check("priority", PRIO(s), prio[s]);
   check("priority of source 0", PRIO(0), 0);
   ENABLE(0) = all;
   check("enable", ENABLE(0), all);
-  for (int s = 1; s < 15; s++) if (s != 10) line(s, 1);
+  for (int s = 1; s < 15; s++) if (FREE(s)) line(s, 1);
   check("pending", PENDING, all);
   THRESHOLD(0) = 2;
   check("threshold, which is no claim", THRESHOLD(0), 2);
   check("still pending", PENDING, all);
   int last_p = 8, last_s = 0;
-  for (int n = 0; n < 12; n++) {  // source 5 has priority 0; the threshold does not matter here
+  for (int n = 0; n < 11; n++) {  // source 5 has priority 0; the threshold does not matter here
     int s = CLAIM(0);
     if (s == 0 || prio[s] == 0 || prio[s] > last_p || (prio[s] == last_p && s < last_s)) fail("order", s, last_s);
     last_p = prio[s], last_s = s;
@@ -268,7 +269,7 @@ static void plic(void) {
   line(6, 1);
   check("not completed", PENDING >> 6 & 1, 0);
   ENABLE(0) = all;
-  for (int s = 1; s < 15; s++) if (s != 10) line(s, 0), CLAIM(0) = s;
+  for (int s = 1; s < 15; s++) if (FREE(s)) line(s, 0), CLAIM(0) = s;
   PRIO(5) = 1;
   check("the last", CLAIM(0), 5);
   CLAIM(0) = 5;
@@ -334,7 +335,7 @@ static void crowd(int hart) {
 
 int main(int hart) {
   if (hart == 0) {
-    static const char hello[] = "S1-3 Hen";
+    static const char hello[] = "S1-4 Hen";
     uint64_t want = 0;
     for (int i = 7; i >= 0; i--) want = want << 8 | hello[i];
     int found = 0;

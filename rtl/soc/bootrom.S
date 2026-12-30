@@ -38,5 +38,5 @@ go:
   jr t0
   .balign 8
 hello:
-  .asciz "S1-3 Henosis\r\n"
+  .asciz "S1-4 Henosis\r\n"
   .balign 8
