@@ -235,7 +235,7 @@ module tb_ucache;
         check_line = 32'(req_addr[14:6]);
         check_src  = req_atomic ? '0 : req_src;
       end
-      if (!req_we && req_track) has[req_addr[14:6]] |= req_src;
+      if (!req_atomic && req_track) has[req_addr[14:6]] |= req_src;
       if (req_atomic && req_funct5 != 5'd3) begin
         new_ = req_wstrb == 8'hf0 ? {32'(amo(req_funct5, old >> 32, req_wdata >> 32, 1)), old[31:0]}
              : req_wstrb == 8'h0f ? {old[63:32], 32'(amo(req_funct5, old, req_wdata, 1))} : amo(req_funct5, old, req_wdata, 0);

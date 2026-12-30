@@ -10,6 +10,10 @@
 // `late` set: its data comes with `late_valid`, and the next access must not
 // start before that.
 //
+// Atomics are done by the memory system and answered like loads. The reservation
+// of an LR is kept here. It ends with the next SC, or when a probe takes the line.
+// Then an SC fails at once; otherwise the memory decides.
+//
 // `valid` and the inputs must stay stable until `done`.
 module e_lsu
   import rv_pkg::*;
@@ -62,11 +66,14 @@ module e_lsu
     input  logic        req_ready,
     output logic        req_we,
     output logic        req_unc,  // read from a device
+    output logic        req_atomic,
     output logic [63:0] req_addr,
     output logic [63:0] req_wdata,
     output logic [ 7:0] req_wstrb,
     input  logic        rsp_valid,
-    input  logic [63:0] rsp_rdata
+    input  logic [63:0] rsp_rdata,
+    input  logic        prb_valid,  // the cache loses this line
+    input  logic [63:6] prb_line
 );
   localparam logic [4:0] LR = 5'b00010, SC = 5'b00011;
 
@@ -156,33 +163,29 @@ module e_lsu
   end
 
   // ----------------------------------------------------------------- accesses
-  // Loads: send one or two requests, then collect as many responses. An AMO
-  // reads first and writes when it has calculated the new value.
+  // Loads: send one or two requests, then collect as many responses. Atomics are
+  // like loads that do not cross.
   logic sent, sent2;           // requests taken so far
   logic got;                   // the first half has arrived
-  logic amo_write, amo_ready;  // the old value is there / the new one too
-  logic resv_valid, resv_hit, is_amo, is_sc, sc_fail, wr, second, load_rsp, load_last, fire, plain;
+  logic resv_valid, resv_hit, is_sc, sc_fail, second, load_rsp, load_last, fire, plain;
   logic pend, pend_fp;         // a late load is on its way
   logic [2:0] pend_offset, pend_f3;
-  logic [63:0] resv_addr, first, old, amo_result, amo_rs2, amo_new, sdata;
+  logic [63:0] resv_addr, first;
   logic [127:0] store_data;
 
   assign is_sc    = atomic && funct5 == SC;
-  assign is_amo   = atomic && funct5 != SC && funct5 != LR;
   assign resv_hit = resv_valid && resv_addr == pa;
-  assign sc_fail  = is_sc && !resv_hit;
-  assign wr       = store && (!is_amo || amo_write);
+  assign sc_fail  = is_sc && !sent && !resv_hit;
   assign second   = sent;
 
-  assign req_valid = checked && !sc_fail && !sent2 && (!sent || crosses)
-                  && !(amo_write && !amo_ready);
-  assign req_we    = wr;
-  assign req_unc   = io && !wr;
+  assign req_valid  = checked && !sc_fail && !sent2 && (!sent || crosses);
+  assign req_we     = store;
+  assign req_unc    = io && !store;
+  assign req_atomic = atomic;
   assign fire      = req_valid && req_ready;
   assign req_addr  = {second ? (page2 ? pa[63:3] : pa[63:3] + 61'd1)
                              : (page2 ? first_word : pa[63:3]), 3'b000};
-  assign sdata      = is_amo ? amo_new : wdata;
-  assign store_data = {64'b0, sdata} << {addr[2:0], 3'b000};
+  assign store_data = {64'b0, wdata} << {addr[2:0], 3'b000};
   assign req_wdata = second ? store_data[127:64] : store_data[63:0];
   assign req_wstrb = second ? strb[15:8] : strb[7:0];
 
@@ -194,8 +197,8 @@ module e_lsu
 
   always_comb begin
     if (err || (checked && sc_fail)) done = 1'b1;
-    else if (wr || plain) done = fire && (second || !crosses);
-    else done = load_last && !is_amo;
+    else if ((store && !atomic) || plain) done = fire && (second || !crosses);
+    else done = load_last;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -203,14 +206,12 @@ module e_lsu
       sent       <= 1'b0;
       sent2      <= 1'b0;
       got        <= 1'b0;
-      amo_write  <= 1'b0;
-      amo_ready  <= 1'b0;
       resv_valid <= 1'b0;
       pend       <= 1'b0;
     end else begin
       if (fire && plain) pend <= 1'b1;
       else if (late_valid) pend <= 1'b0;
-      if (done || (is_amo && load_last)) begin
+      if (done) begin
         sent  <= 1'b0;
         sent2 <= 1'b0;
         got   <= 1'b0;
@@ -219,11 +220,10 @@ module e_lsu
         if (fire && sent) sent2 <= 1'b1;
         if (load_rsp) got <= 1'b1;
       end
-      amo_write <= !done && (amo_write || (is_amo && load_last));
-      amo_ready <= amo_write && !done;
-      // Only an SC ends a reservation: no other agent writes to this memory.
+      // The reservation starts before the LR reads, so that no probe is missed.
+      if (prb_valid && prb_line == resv_addr[63:6]) resv_valid <= 1'b0;
       if (done && !err && is_sc) resv_valid <= 1'b0;
-      if (done && !err && atomic && funct5 == LR) resv_valid <= 1'b1;
+      if (fire && atomic && funct5 == LR) resv_valid <= 1'b1;
     end
   end
   always_ff @(posedge clk) begin
@@ -233,13 +233,8 @@ module e_lsu
       pend_f3     <= funct3;
       pend_fp     <= fp;
     end
-    if (load_last) old <= value;
-    if (done && !err && atomic && funct5 == LR) resv_addr <= pa;
-    amo_new <= amo_result;
+    if (fire && atomic && funct5 == LR) resv_addr <= pa;
   end
-
-  assign amo_rs2 = funct3[0] ? wdata : {{32{wdata[31]}}, wdata[31:0]};
-  rv_amo_alu u_amo (.funct5, .mem(old), .rs2(amo_rs2), .result(amo_result));
 
   // ------------------------------------------------------------------ results
   // Align the loaded bytes to bit 0, then extend.
@@ -260,8 +255,7 @@ module e_lsu
     endcase
     late_data = value;
     rdata = value;
-    if (is_amo) rdata = old;
-    if (is_sc) rdata = {63'b0, sc_fail};
+    if (is_sc) rdata = {63'b0, sc_fail || rsp_rdata[0]};
   end
 
   logic unused;

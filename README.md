@@ -1,6 +1,6 @@
 # UseLessCore
 
-SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core. 그리고 전용 명령어 집합을 쓰는 GPU 하나.
+SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core. P-core 2개와 E-core 4개를 일관된 메모리로 묶은 SoC, 그리고 전용 명령어 집합을 쓰는 GPU 하나.
 
 - 설계 계획: [docs/spec_plan.md](docs/spec_plan.md)
 - GPU 설계: [docs/gpu.md](docs/gpu.md), 명령어 집합: [docs/gpu_isa.md](docs/gpu_isa.md), 셰이더 컴파일러: [docs/gpu_compiler.md](docs/gpu_compiler.md)
@@ -62,6 +62,7 @@ make -C sim testfloat  # 부동소수점 연산기를 TestFloat와 비교
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim rand       # 랜덤 프로그램을 두 코어에서 실행하고 Spike와 비교
+make -C sim soc        # P-core 2개와 E-core 4개: 메모리 순서, 잠금과 큐, 필수 테스트, 지연 측정
 make -C sim gpu        # GPU: TestFloat, 커널, 랜덤 프로그램과 셰이더를 기준 모델과 비교
 make -C sim bench      # 벤치마크를 Spike와 비교하고 IPC를 측정
 make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 17분
@@ -69,6 +70,8 @@ make -C sim timing_e_core timing_p_core  # 가장 느린 경로 추정. `check`�
 ```
 
 필수 테스트 목록은 `tb/required.list`이고 두 코어가 같이 쓴다. `dir-p-*`는 `tests/directed/`에 직접 만든 테스트다. 모든 코어 테스트는 빠른 메모리(fast)와, 느리고 무작위로 멈추는 메모리(slow)에서 각각 실행한다.
+
+여러 코어의 무작위 테스트는 `make -C sim soc_rand SOC_SEEDS=시드:개수`로 따로 돌린다. 메모리 모델에 맞지 않는 실행이 나오면 서로 모순되는 접근들을 출력하고, 프로그램과 기록은 `build/soc_rand/` 아래에 남는다.
 
 랜덤 테스트가 실패하면 시드가 출력된다. `make -C sim rand_p_core RAND_SEEDS=시드:1`(또는 `rand_irq_p_core`, `rand_e_core`, `rand_irq_e_core`)로 다시 실행할 수 있고, 프로그램은 `build/rand/` 아래에 남는다.
 

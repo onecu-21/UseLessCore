@@ -28,6 +28,8 @@ module rv_platform #(
     input  logic [63:0] d_req_addr,
     input  logic [63:0] d_req_wdata,
     input  logic [ 7:0] d_req_wstrb,
+    input  logic        d_req_atomic,
+    input  logic [ 4:0] d_req_funct5,
     output logic        d_rsp_valid,
 
     output logic [63:0] rsp_rdata,  // for all three
@@ -56,6 +58,7 @@ module rv_platform #(
       .clk, .rst_n,
       .i_req_valid, .i_req_ready, .i_req_addr, .i_rsp_valid,
       .d_req_valid, .d_req_ready, .d_req_we, .d_req_addr, .d_req_wdata, .d_req_wstrb, .d_rsp_valid,
+      .d_req_atomic, .d_req_funct5,
       .w_req_valid, .w_req_ready, .w_req_addr, .w_rsp_valid, .rsp_rdata,
       .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb,
       .m_rsp_valid, .m_rsp_rdata,

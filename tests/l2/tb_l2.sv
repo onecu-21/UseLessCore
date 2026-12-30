@@ -226,7 +226,7 @@ module tb_l2;
               q.wdata = q.wstrb == 8'hf0 ? amo(q.funct5, old >> 32, q.wdata >> 32, 1) << 32 : amo(q.funct5, old, q.wdata, q.wstrb == 8'h0f);
             for (int y = 0; y < 8; y++) if (q.wstrb[y]) model[i][8*y+:8] = q.wdata[8*y+:8];
           end
-          if (!q.we && q.track) has[i/8][a] = 1;
+          if (!q.atomic && q.track) has[i/8][a] = 1;
           want[a][id%256] = w;
         end
       end

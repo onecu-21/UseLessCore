@@ -50,7 +50,7 @@ module s_l2
     input  logic [63:0] m_rsp_rdata
 );
   localparam int unsigned BW = $clog2(BANKS);
-  localparam int unsigned AW = $clog2(N);
+  localparam int unsigned AW = N > 1 ? $clog2(N) : 1;
   localparam int unsigned SW = $clog2(SLOTS);
   localparam int unsigned Queue = 32;              // of a bank
   localparam int unsigned TW = $clog2(Queue) + 1;  // answers leave the queue one cycle early
@@ -180,6 +180,7 @@ module s_l2
     // the end of a line: two agents that read along the same lines would stay side
     // by side with single requests and meet again in every bank.
     logic [N-1:0] group, after;
+    logic [N-1:0] pick_;  // of this bank alone: synthesis tools dislike a shared vector here
     logic [1:0][AW-1:0] last;
     logic [1:0] keep;
     logic [1:0][2:0] turns;
@@ -200,20 +201,21 @@ module s_l2
         after[a] = group[a] && AW'(a) > last[others_turn];
       end
       stay = keep[others_turn] && group[last[others_turn]];
-      grant[b]   = '0;
+      pick_      = '0;
       b_agent[b] = '0;
       for (int a = N - 1; a >= 0; a--)
         if (after != '0 ? after[a] : group[a]) begin
-          grant[b]    = '0;
-          grant[b][a] = 1'b1;
-          b_agent[b]  = AW'(a);
+          pick_      = '0;
+          pick_[a]   = 1'b1;
+          b_agent[b] = AW'(a);
         end
       if (stay) begin
-        grant[b]                    = '0;
-        grant[b][last[others_turn]] = 1'b1;
-        b_agent[b]                  = last[others_turn];
+        pick_                    = '0;
+        pick_[last[others_turn]] = 1'b1;
+        b_agent[b]               = last[others_turn];
       end
     end
+    assign grant[b]   = pick_;
     assign b_valid[b] = want[b] != '0;
     assign b_fire[b]  = b_valid[b] && b_ready[b];
 

@@ -32,6 +32,7 @@ package rv_pkg;
     logic        store;
     logic        atomic;   // LR is also a load, SC and AMOs are load and store
     logic        csr;
+    logic        fence_w;  // FENCE that waits for the earlier writes
     logic        fence_i;
     logic        ecall;
     logic        ebreak;

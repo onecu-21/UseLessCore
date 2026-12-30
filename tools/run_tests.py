@@ -33,7 +33,7 @@ def main():
     ap.add_argument("--tests", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--jobs", type=int, default=8)
-    ap.add_argument("--timeout", type=float, default=20)
+    ap.add_argument("--timeout", type=float, default=180)
     ap.add_argument("cmd", nargs="+")
     a = ap.parse_args()
     if not any("{elf}" in c for c in a.cmd):

@@ -18,7 +18,9 @@
 // Tags, valid and dirty bits are in RAM and are cleared after reset.
 //
 // The cache can keep the first-level caches of several cores coherent. It knows
-// for every line which of them have read it with `req_track` (the directory).
+// for every line which of them have read or written it with `req_track` (the
+// directory). A core that forwards its stores to loads needs to hear of the next
+// write too, even if it does not have the line, so it tracks its writes.
 // Before another agent changes the line, or the line leaves this cache, these
 // cores get a probe, and the access waits until all of them have dropped the
 // line. So nobody can read the new value while someone still has the old one.
@@ -48,7 +50,7 @@ module rv_ucache #(
     input  logic        req_atomic,  // with req_we: AMO or SC, on 4 or 8 bytes
     input  logic [ 4:0] req_funct5,
     input  logic [CORES-1:0] req_src,  // one-hot; 0: not in the directory
-    input  logic        req_track,   // a read for a cache that wants probes
+    input  logic        req_track,   // from now on the sender wants probes; not with req_atomic
     output logic        rsp_valid,
     output logic [63:0] rsp_rdata,   // AMO: the old value, SC: 0 or 1
 
@@ -312,7 +314,9 @@ module rv_ucache #(
   // At a miss the old line goes away at once. The new one becomes valid when
   // all of it is in the RAM.
   logic more;  // a new core has read the line
-  assign more   = rd_hit && s1_track && (s1_src & ~hit_shr) != '0;
+  logic [CORES-1:0] new_shr;
+  assign new_shr = s1_track && !s1_atomic ? s1_src : '0;
+  assign more   = rd_hit && (new_shr & ~hit_shr) != '0;
   assign in_tag = in_busy && in_cnt[3] && !alloc && !s1_write && !more;
   always_comb begin
     tag_we  = '0;
@@ -323,11 +327,11 @@ module rv_ucache #(
       tag_set = init_set;
     end else if (alloc) tag_we[vic_i] = 1'b1;
     else if (s1_write) begin
-      tag_d         = '{valid: 1'b1, dirty: 1'b1, shr: hit_shr & (s1_atomic ? '0 : s1_src), tag: tags[hit_i].tag};
+      tag_d         = '{valid: 1'b1, dirty: 1'b1, shr: s1_atomic ? '0 : (hit_shr | new_shr) & s1_src, tag: tags[hit_i].tag};
       tag_we[hit_i] = !tags[hit_i].dirty || tag_d.shr != hit_shr;
     end else if (more) begin
       tag_we[hit_i] = 1'b1;
-      tag_d         = '{valid: 1'b1, dirty: tags[hit_i].dirty, shr: hit_shr | s1_src, tag: tags[hit_i].tag};
+      tag_d         = '{valid: 1'b1, dirty: tags[hit_i].dirty, shr: hit_shr | new_shr, tag: tags[hit_i].tag};
     end else if (in_tag) begin
       tag_we[ms_way[in_m]] = 1'b1;
       tag_set              = ms_line[in_m][6+:SetW];
@@ -513,13 +517,12 @@ module rv_ucache #(
         ms_recv[rsp_m]          <= ms_recv[rsp_m] + 1'b1;
       end
       if (merge && !s1_we) ms_wait[match_i] <= '0;
-      if (merge && s1_we) ms_shr[match_i] <= ms_shr[match_i] & s1_src;
-      else if (merge && s1_track) ms_shr[match_i] <= ms_shr[match_i] | s1_src;
+      if (merge) ms_shr[match_i] <= (ms_shr[match_i] | new_shr) & (s1_we ? s1_src : '1);
       if (merge && s1_we) ms_mask[match_i][s1_word] <= ms_mask[match_i][s1_word] | s1_wstrb;
       if (alloc) begin
         rr                <= rr + 1'b1;
         ms_state[free_i]  <= BUSY;
-        ms_shr[free_i]    <= s1_track && !s1_we ? s1_src : '0;
+        ms_shr[free_i]    <= new_shr;
         ms_mask[free_i]   <= s1_plain ? 64'(s1_wstrb) << {s1_word, 3'b000} : '0;
         ms_got[free_i]    <= '0;
         ms_recv[free_i]   <= '0;

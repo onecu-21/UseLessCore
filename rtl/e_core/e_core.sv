@@ -19,7 +19,6 @@ module e_core
   import rv_fp_pkg::fflags_t;
 #(
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
-    parameter logic [63:0] HART_ID  = 64'd0,
     // Regions: see in_region for the rules. Any other address faults.
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,
     parameter logic [63:0] RAM_SIZE = 64'h20_0000,
@@ -33,6 +32,7 @@ module e_core
 ) (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic [63:0] hart_id,  // mhartid
 
     input  logic        irq_m_soft,
     input  logic        irq_m_timer,
@@ -59,8 +59,17 @@ module e_core
     output logic [63:0] d_req_addr,
     output logic [63:0] d_req_wdata,
     output logic [ 7:0] d_req_wstrb,
+    output logic        d_req_atomic,  // LR, or with d_req_we an AMO or SC
+    output logic [ 4:0] d_req_funct5,
+    output logic        d_req_track,   // from now on there must be a probe before the line changes
     input  logic        d_rsp_valid,
     input  logic [63:0] d_rsp_rdata,
+
+    // Probes: the data cache drops this line, then `ready` comes. The memory may
+    // not make it wait for anything.
+    input  logic        prb_valid,
+    output logic        prb_ready,
+    input  logic [63:6] prb_line,
 
     // One completed instruction or interrupt per cycle, for verification. If it
     // writes a register, the data follows with trace_wr before the next one
@@ -87,7 +96,8 @@ module e_core
     dec_t        dec;
   } uop_t;
 
-  logic x_valid, m_valid, w_valid, m_is_mem, m_commit, lsu_idle;
+  logic x_valid, m_valid, w_valid, m_is_mem, m_commit, dc_idle;
+  logic lsu_idle;  // all stores have taken effect
   uop_t x, m;
 
   logic x_fire, d_fire, m_done, d_redirect, x_redirect, m_redirect, redirect;
@@ -199,7 +209,8 @@ module e_core
 
   // Both caches answer a hit in the next cycle. They write through, so the
   // walker and the instruction fetch find every store in the memory.
-  logic ic_ready, ic_valid, ic_err, ic_idle, i_m_we, dc_req, dc_ready, dc_we, dc_unc, dc_valid, dc_err;
+  logic ic_ready, ic_valid, ic_err, ic_idle, i_m_we, dc_req, dc_ready, dc_we, dc_unc, dc_atomic, dc_valid, dc_err;
+  logic [8:0] ic_nc;
   logic [63:0] ic_rdata, i_m_wdata, dc_addr, dc_wdata, dc_rdata;
   logic [7:0] i_m_wstrb, dc_wstrb;
   rv_cache #(
@@ -211,18 +222,22 @@ module e_core
       .rsp_valid(ic_valid), .rsp_rdata(ic_rdata), .rsp_err(ic_err),
       .m_req_valid(i_req_valid), .m_req_ready(i_req_ready), .m_req_we(i_m_we),
       .m_req_addr(i_req_addr), .m_req_wdata(i_m_wdata), .m_req_wstrb(i_m_wstrb),
-      .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata)
+      .m_rsp_valid(i_rsp_valid), .m_rsp_rdata(i_rsp_rdata),
+      .req_atomic(1'b0), .req_funct5('0), .wr_done(ic_nc[8]), .prb_valid(1'b0), .prb_ready(ic_nc[7]), .prb_line('0),
+      .m_req_atomic(ic_nc[6]), .m_req_funct5(ic_nc[5:1]), .m_req_track(ic_nc[0])
   );
   rv_cache #(
       .WAYS(DCACHE_WAYS)
   ) u_dcache (
-      .clk, .rst_n, .inval(1'b0), .wr_idle(lsu_idle),
+      .clk, .rst_n, .inval(1'b0), .wr_idle(dc_idle), .wr_done(lsu_idle),
       .req_valid(dc_req), .req_ready(dc_ready), .req_we(dc_we), .req_unc(dc_unc), .req_err(1'b0),
       .req_addr(dc_addr), .req_wdata(dc_wdata), .req_wstrb(dc_wstrb),
       .rsp_valid(dc_valid), .rsp_rdata(dc_rdata), .rsp_err(dc_err),
       .m_req_valid(d_req_valid), .m_req_ready(d_req_ready), .m_req_we(d_req_we),
       .m_req_addr(d_req_addr), .m_req_wdata(d_req_wdata), .m_req_wstrb(d_req_wstrb),
-      .m_rsp_valid(d_rsp_valid), .m_rsp_rdata(d_rsp_rdata)
+      .m_rsp_valid(d_rsp_valid), .m_rsp_rdata(d_rsp_rdata),
+      .req_atomic(dc_atomic), .req_funct5(m.instr[31:27]), .prb_valid, .prb_ready, .prb_line,
+      .m_req_atomic(d_req_atomic), .m_req_funct5(d_req_funct5), .m_req_track(d_req_track)
   );
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -420,7 +435,8 @@ module e_core
       .pmp_lo(d_pmp_lo), .pmp_hi(d_pmp_hi), .pmp_ok, .pmp_busy(w_pmp),
       .walk(d_walk), .walk_vpn(d_walk_vpn), .walked(d_walked), .walk_ent, .walk_pf, .walk_af,
       .req_valid(dc_req), .req_ready(dc_ready), .req_we(dc_we), .req_unc(dc_unc), .req_addr(dc_addr),
-      .req_wdata(dc_wdata), .req_wstrb(dc_wstrb), .rsp_valid(dc_valid), .rsp_rdata(dc_rdata)
+      .req_wdata(dc_wdata), .req_wstrb(dc_wstrb), .rsp_valid(dc_valid), .rsp_rdata(dc_rdata),
+      .req_atomic(dc_atomic), .prb_valid(prb_valid && prb_ready), .prb_line
   );
 
   // These units start on the way into M and cannot be cancelled there.
@@ -451,7 +467,7 @@ module e_core
     if (m.dec.wfi) m_done = m_valid && wfi_wake;
     // The walker and the instruction fetch have to see all earlier stores, and
     // a store may clear an interrupt before a trap returns.
-    if (m_resync || m.dec.mret || m.dec.sret) m_done = m_valid && lsu_idle;
+    if (m_resync || m.dec.mret || m.dec.sret || m.dec.fence_w) m_done = m_valid && lsu_idle;
     if (w_stall) m_done = 1'b0;
   end
 
@@ -480,10 +496,8 @@ module e_core
   logic m_has_flags;
   assign m_has_flags = m.dec.fp && !(m.instr[4] && m.instr[31:27] == 5'b11100);
 
-  rv_priv #(
-      .HART_ID(HART_ID)
-  ) u_priv (
-      .clk, .rst_n,
+  rv_priv u_priv (
+      .clk, .rst_n, .hart_id,
       .csr_valid(csr_go), .csr_addr(m.instr[31:20]), .csr_op(m.instr[13:12]), .csr_no_write,
       .csr_pc1(m.pc[1]), .csr_wdata(m_wdata), .csr_rdata, .csr_illegal,
       .trap_valid(m_trap), .trap_intr(m_intr), .trap_cause, .trap_pc(m.pc), .trap_tval, .trap_vector,
@@ -574,7 +588,7 @@ module e_core
 
   // Fields that only earlier stages need
   logic unused;
-  assign unused = &{1'b0, m, ic_err, ic_idle, i_m_we, i_m_wdata, i_m_wstrb, dc_err};
+  assign unused = &{1'b0, m, ic_nc, dc_idle, ic_err, ic_idle, i_m_we, i_m_wdata, i_m_wstrb, dc_err};
 
   // -------------------------------------------------------------------- trace
   assign trace_valid   = m_commit;
