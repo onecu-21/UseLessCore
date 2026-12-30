@@ -58,4 +58,4 @@
 | S1-1 | SoC | 나눠 쓰는 L2: 뱅크, 크로스바, 디렉터리, 원자 연산 | 완료 |
 | S1-2 | SoC | Henosis. P-core 2개와 E-core 4개: 일관된 메모리 | 완료 |
 | S1-3 | SoC | Henosis. 부트 ROM, PLIC, UART, AXI4 | 완료 |
-| S1-4 | SoC | Henosis. GPU 8코어가 CPU와 L2를 같이 쓴다 | 진행 중 |
+| S1-4 | SoC | Henosis. GPU 8코어가 CPU와 L2를 같이 쓴다 | 완료 |
