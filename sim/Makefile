@@ -216,9 +216,10 @@ synth_e_core synth_p_core synth_rv_memsys synth_g_top: synth_%: $(BUILD)/synth/%
 	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
 	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 
-# What is new in the SoC: the ports of the cores, the crossbar, the devices and the AXI4
-# port. The cores and the caches in the banks are black boxes here.
-SYNTH_BOX_s_top := *p_core* *e_core* *s_l2*
+# What is new in the SoC: the ports of the cores, the crossbar, the devices, the AXI4
+# port and what gives work to the cores of the GPU. The cores and the caches in the banks
+# are black boxes here.
+SYNTH_BOX_s_top := *p_core* *e_core* *g_core* *s_l2*
 SYNTH_BOX_s_l2  := *rv_ucache*
 synth_soc: synth_s_top synth_s_l2
 synth_s_top synth_s_l2: synth_%: $(BUILD)/synth/%.v
