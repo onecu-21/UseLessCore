@@ -43,7 +43,6 @@ module axi_mem #(
 
   typedef struct packed {
     logic [ADDR_W-1:0] addr;
-    logic [1:0] burst;
     logic [63:0] when_;
   } req_t;
   req_t rq[16], wq[16];
@@ -54,10 +53,10 @@ module axi_mem #(
   logic [31:0] lfsr;
   logic hold_r, hold_b;
 
-  function automatic logic [ADDR_W-1:0] place(input req_t q, input logic [2:0] n);
+  function automatic logic [ADDR_W-1:0] place(input logic [ADDR_W-1:3] first, input logic [2:0] n);
     logic [2:0] w;
-    w = q.addr[5:3] + n;
-    return {q.addr[ADDR_W-1:6], w, 3'b000};
+    w = first[5:3] + n;
+    return {first[ADDR_W-1:6], w, 3'b000};
   endfunction
   function automatic logic good(input logic [ADDR_W-1:0] a);
     return 64'(a) - BASE < 64'(SIZE_WORDS) * 8;
@@ -69,8 +68,8 @@ module axi_mem #(
   logic [ADDR_W-1:0] r_a, w_a;
   logic [IdxW-1:0] w_i;
   assign w_i      = index(w_a);
-  assign r_a      = place(rq[r_head[3:0]], r_at);
-  assign w_a      = place(wq[w_head[3:0]], w_at);
+  assign r_a      = place(rq[r_head[3:0]].addr[ADDR_W-1:3], r_at);
+  assign w_a      = place(wq[w_head[3:0]].addr[ADDR_W-1:3], w_at);
   assign ar_ready = r_tail - r_head < 5'd16 && !(STALL != 0 && lfsr[1:0] == '0);
   assign aw_ready = w_tail - b_head < 5'd16 && !(STALL != 0 && lfsr[3:2] == '0);
   // Data may come before their address; this memory takes them only after it.
@@ -84,8 +83,8 @@ module axi_mem #(
   assign b_resp   = good(wq[b_head[3:0]].addr) ? 2'b00 : 2'b11;
 
   always_ff @(posedge clk) begin
-    if (ar_valid && ar_ready) rq[r_tail[3:0]] <= '{ar_addr, ar_burst, now + 64'(LATENCY)};
-    if (aw_valid && aw_ready) wq[w_tail[3:0]] <= '{aw_addr, aw_burst, now};
+    if (ar_valid && ar_ready) rq[r_tail[3:0]] <= '{ar_addr, now + 64'(LATENCY)};
+    if (aw_valid && aw_ready) wq[w_tail[3:0]] <= '{aw_addr, now};
     if (w_valid && w_ready && good(w_a))
       for (int b = 0; b < 8; b++) if (w_strb[b]) mem[w_i][8*b+:8] <= w_data[8*b+:8];
     if (w_valid && w_ready) b_when[w_head[3:0]] <= now + 64'(LATENCY);

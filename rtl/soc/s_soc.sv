@@ -2,9 +2,10 @@
 // PCORES-1 are the P-cores, the E-cores follow. All have the same instruction set, and
 // mhartid is the number of the hart.
 //
-// Devices are outside for now, on one port that all cores share.
+// Devices are outside, on one port that all cores share; see s_top.
 module s_soc
   import s_pkg::*;
+  import rv_pkg::*;
 #(
     parameter int unsigned PCORES  = 2,
     parameter int unsigned ECORES  = 4,
@@ -16,8 +17,10 @@ module s_soc
     parameter logic [63:0] RESET_PC = 64'h8000_0000,
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,
     parameter logic [63:0] RAM_SIZE = 64'h20_0000,
-    parameter logic [63:0] IO_BASE  = 64'h0200_0000,
-    parameter logic [63:0] IO_SIZE  = 64'h1_0000,
+    parameter logic [63:0] ROM_BASE = RAM_BASE,
+    parameter logic [63:0] ROM_SIZE = RAM_SIZE,
+    parameter regions_t IO_BASE  = {IO_REGIONS{64'h0200_0000}},
+    parameter regions_t IO_SIZE  = {IO_REGIONS{64'h1_0000}},
     localparam int unsigned HARTS   = PCORES + ECORES
 ) (
     input  logic clk,
@@ -39,7 +42,8 @@ module s_soc
     input  logic        m_rsp_valid,
     input  logic [63:0] m_rsp_rdata,
 
-    // Devices: the same, but only one request at a time
+    // Devices: the same, but only one request at a time. For reads the strobes are the
+    // bytes that are wanted; an instruction fetch wants all, whatever they say.
     output logic        p_req_valid,
     input  logic        p_req_ready,
     output logic        p_req_we,
@@ -63,7 +67,7 @@ module s_soc
 
   for (genvar h = 0; h < PCORES; h++) begin : g_p
     p_core #(
-        .RESET_PC(RESET_PC), .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE), .IO_BASE(IO_BASE),
+        .RESET_PC(RESET_PC), .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE), .ROM_BASE(ROM_BASE), .ROM_SIZE(ROM_SIZE), .IO_BASE(IO_BASE),
         .IO_SIZE(IO_SIZE)
     ) u_core (
         .clk, .rst_n, .hart_id(64'(h)), .irq_m_soft(irq_m_soft[h]), .irq_m_timer(irq_m_timer[h]), .irq_m_ext(irq_m_ext[h]),
@@ -87,7 +91,7 @@ module s_soc
     logic [63:0] trace_pc, trace_wr_data;
     logic [31:0] trace_instr;
     e_core #(
-        .RESET_PC(RESET_PC), .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE), .IO_BASE(IO_BASE),
+        .RESET_PC(RESET_PC), .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE), .ROM_BASE(ROM_BASE), .ROM_SIZE(ROM_SIZE), .IO_BASE(IO_BASE),
         .IO_SIZE(IO_SIZE)
     ) u_core (
         .clk, .rst_n, .hart_id(64'(H)), .irq_m_soft(irq_m_soft[H]), .irq_m_timer(irq_m_timer[H]), .irq_m_ext(irq_m_ext[H]),

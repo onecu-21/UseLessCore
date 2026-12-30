@@ -1,10 +1,10 @@
-// Testbench of the SoC: the cores with their shared memory, a simulated main memory,
-// and a CLINT for all harts.
+// Testbench of the SoC S1 Henosis with a simulated main memory behind its AXI4 port.
 //
 //   +trace=FILE    the completed instructions of hart 0, for comparison with Spike
 //   +traces=FILE   those of every hart, in FILE.0, FILE.1 and so on
 //   +writes=FILE   every write that takes effect in the L2, in this order:
 //                  address, new bytes, strobes
+//   +uart, +echo   print the serial output; answer it, see below
 //   +stats         cycles, and instructions of each hart
 //   +stats2        also events that say something about the coherence
 module tb_top #(
@@ -15,6 +15,7 @@ module tb_top #(
     parameter int unsigned L2_WAYS     = 8,
     parameter int unsigned L3_SETS     = 256,
     parameter int unsigned L3_WAYS     = 16,
+    parameter int unsigned BOOT_ROM    = 1,  // or start at the memory, as Spike's trace does
     parameter int unsigned MEM_LATENCY = 80,
     parameter int unsigned MEM_STALL   = 0
 ) (
@@ -26,48 +27,78 @@ module tb_top #(
 );
   localparam int unsigned HARTS = PCORES + ECORES;
 
-  logic m_req_valid, m_req_ready, m_req_we, m_rsp_valid, m_rsp_err, p_req_valid, p_req_we, p_rsp_valid;
-  logic [63:0] m_req_addr, m_req_wdata, m_rsp_rdata, p_req_addr, p_req_wdata, p_rsp_rdata, clint_rdata, mtime;
-  logic [7:0] m_req_wstrb, p_req_wstrb;
-  logic [HARTS-1:0] irq_m_soft, irq_m_timer;
-
-  s_soc #(
-      .PCORES(PCORES), .ECORES(ECORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS)
-  ) u_soc (
-      .clk, .rst_n, .irq_m_soft, .irq_m_timer, .irq_m_ext('0), .irq_s_ext('0), .mtime,
-      .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid, .m_rsp_rdata,
-      .p_req_valid, .p_req_ready(1'b1), .p_req_we, .p_req_addr, .p_req_wdata, .p_req_wstrb, .p_rsp_valid, .p_rsp_rdata
-  );
-  rv_mem #(
+  logic aw_valid, aw_ready, w_valid, w_ready, w_last, b_valid, b_ready, ar_valid, ar_ready, r_valid, r_ready, r_last;
+  logic [39:0] aw_addr, ar_addr;
+  logic [7:0] aw_len, ar_len, w_strb;
+  logic [2:0] aw_size, ar_size;
+  logic [1:0] aw_burst, ar_burst, b_resp, r_resp;
+  logic [63:0] w_data, r_data;
+  logic uart_rx, uart_tx, mem_error;
+  s_top #(
+      .PCORES(PCORES), .ECORES(ECORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS),
+      .RESET_PC(BOOT_ROM != 0 ? s_map::ROM_BASE : 64'h8000_0000)
+  ) u_top (.ext_irq, .*);
+  axi_mem #(
       .LATENCY(MEM_LATENCY), .STALL(MEM_STALL)
-  ) u_mem (
-      .clk, .rst_n, .req_valid(m_req_valid), .req_ready(m_req_ready), .req_we(m_req_we), .req_addr(m_req_addr),
-      .req_wdata(m_req_wdata), .req_wstrb(m_req_wstrb), .rsp_valid(m_rsp_valid), .rsp_rdata(m_rsp_rdata), .rsp_err(m_rsp_err)
-  );
-  rv_clint #(
-      .HARTS(HARTS)
-  ) u_clint (
-      .clk, .rst_n, .we(p_req_valid && p_req_we), .addr(p_req_addr[15:3]), .wdata(p_req_wdata),
-      .wstrb(p_req_wstrb), .rdata(clint_rdata), .mtime, .irq_soft(irq_m_soft), .irq_timer(irq_m_timer)
-  );
-  always_ff @(posedge clk) begin
-    p_rsp_valid <= rst_n && p_req_valid;
-    p_rsp_rdata <= clint_rdata;
+  ) u_mem (.*);
+  assert property (@(posedge clk) disable iff (!rst_n) !mem_error);
+
+  // The serial line: what comes out is printed with +uart, and compared with nothing.
+  // +echo sends every character back, one higher (for tests of the receiver).
+  // 16 cycles for each bit, as the boot ROM sets it; a program should keep that.
+  logic [31:1] ext_irq;
+  logic uart_on, echo, back;
+  logic [7:0] u_sh, e_ch;
+  int u_n = 0, e_n = 0;
+  initial begin
+    uart_on = $test$plusargs("uart") != 0;
+    echo    = $test$plusargs("echo") != 0;
   end
-  logic unused;
-  assign unused = &{1'b0, p_req_addr[2:0]};
-  assert property (@(posedge clk) disable iff (!rst_n) !m_rsp_err);
-  assert property (@(posedge clk) disable iff (!rst_n) p_req_valid |-> p_req_addr[63:16] == 48'h200);
+  assign uart_rx = back;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      u_n  <= 0;
+      e_n  <= 0;
+      back <= 1'b1;
+    end else begin
+      if (u_n == 0) begin
+        if (!uart_tx) u_n <= 1;
+      end else begin
+        u_n <= u_n + 1;
+        if (u_n % 16 == 7 && u_n > 16 && u_n < 144) u_sh <= {uart_tx, u_sh[7:1]};
+        if (u_n == 151) begin
+          u_n <= 0;
+          assert (uart_tx) else $error("no stop bit");
+          if (uart_on) $write("%c", u_sh);
+          if (echo && u_sh >= 8'h20) begin
+            e_ch <= u_sh + 1'b1;
+            e_n  <= 160;
+          end
+        end
+      end
+      if (e_n != 0) begin
+        e_n  <= e_n - 1;
+        back <= e_n > 144 ? 1'b0 : e_n > 16 ? e_ch[(144 - e_n) / 16] : 1'b1;
+      end
+    end
+  end
+  // A program raises the other interrupts itself: what it writes to the start of the
+  // boot ROM, where nothing else happens, goes to the lines. Bit n is source n.
+  logic [31:1] lines;
+  always_ff @(posedge clk)
+    if (!rst_n) lines <= '0;
+    else if (u_top.p_req_valid && u_top.p_req_we && u_top.p_req_addr == s_map::ROM_BASE) lines <= u_top.p_req_wdata[31:1];
+  assign ext_irq = lines;
 
   // Any hart may end the program or print. It should be only one at a time.
   always_comb begin
     tohost_valid = 1'b0;
     tohost_data  = '0;
     for (int h = 0; h < HARTS; h++)
-      if (u_soc.d_req_valid[h] && u_soc.d_req_ready[h] && u_soc.d_req_we[h] && !u_soc.d_req_atomic[h]
-          && u_soc.d_req_addr[h] == tohost_addr) begin
+      if (u_top.u_soc.d_req_valid[h] && u_top.u_soc.d_req_ready[h] && u_top.u_soc.d_req_we[h] && !u_top.u_soc.d_req_atomic[h]
+          && u_top.u_soc.d_req_addr[h] == tohost_addr) begin
         tohost_valid = 1'b1;
-        for (int b = 0; b < 8; b++) tohost_data[8*b+:8] = u_soc.d_req_wstrb[h][b] ? u_soc.d_req_wdata[h][8*b+:8] : 8'h00;
+        for (int b = 0; b < 8; b++) tohost_data[8*b+:8] = u_top.u_soc.d_req_wstrb[h][b] ? u_top.u_soc.d_req_wdata[h][8*b+:8] : 8'h00;
       end
   end
 
@@ -98,22 +129,22 @@ module tb_top #(
 
   for (genvar h = 0; h < PCORES; h++) begin : g_p
     always_ff @(posedge clk) begin
-      instrs[h] <= instrs[h] + longint'($countones(u_soc.g_p[h].u_core.c_valid));
+      instrs[h] <= instrs[h] + longint'($countones(u_top.u_soc.g_p[h].u_core.c_valid));
       for (int i = 0; i < p_pkg::DW; i++)
-        if (rst_n && trace_fd[h] != 0 && u_soc.g_p[h].u_core.c_valid[i]) begin
-          if (u_soc.g_p[h].u_core.c_we[i])
-            $fwrite(trace_fd[h], "%h %s%h %s%0d %h\n", u_soc.g_p[h].u_core.c_ent[i].pc,
-                    u_soc.g_p[h].u_core.c_ent[i].rvc ? "c" : "", u_soc.g_p[h].u_core.c_ent[i].instr,
-                    u_soc.g_p[h].u_core.c_ent[i].rd_f ? "f" : "x", u_soc.g_p[h].u_core.c_rd[i][4:0],
-                    u_soc.g_p[h].u_core.prf[u_soc.g_p[h].u_core.c_pdst[i]]);
+        if (rst_n && trace_fd[h] != 0 && u_top.u_soc.g_p[h].u_core.c_valid[i]) begin
+          if (u_top.u_soc.g_p[h].u_core.c_we[i])
+            $fwrite(trace_fd[h], "%h %s%h %s%0d %h\n", u_top.u_soc.g_p[h].u_core.c_ent[i].pc,
+                    u_top.u_soc.g_p[h].u_core.c_ent[i].rvc ? "c" : "", u_top.u_soc.g_p[h].u_core.c_ent[i].instr,
+                    u_top.u_soc.g_p[h].u_core.c_ent[i].rd_f ? "f" : "x", u_top.u_soc.g_p[h].u_core.c_rd[i][4:0],
+                    u_top.u_soc.g_p[h].u_core.prf[u_top.u_soc.g_p[h].u_core.c_pdst[i]]);
           else
-            $fwrite(trace_fd[h], "%h %s%h\n", u_soc.g_p[h].u_core.c_ent[i].pc,
-                    u_soc.g_p[h].u_core.c_ent[i].rvc ? "c" : "", u_soc.g_p[h].u_core.c_ent[i].instr);
+            $fwrite(trace_fd[h], "%h %s%h\n", u_top.u_soc.g_p[h].u_core.c_ent[i].pc,
+                    u_top.u_soc.g_p[h].u_core.c_ent[i].rvc ? "c" : "", u_top.u_soc.g_p[h].u_core.c_ent[i].instr);
         end
       if (rst_n) begin
-        n_probe[h]   <= n_probe[h] + 64'(u_soc.prb_valid[h] && u_soc.prb_ready[h]);
-        n_replay[h]  <= n_replay[h] + 64'(u_soc.g_p[h].u_core.replay && u_soc.g_p[h].u_core.exc.cause[0]);
-        n_spoiled[h] <= n_spoiled[h] + 64'(u_soc.g_p[h].u_core.u_dcache.p_match != '0);
+        n_probe[h]   <= n_probe[h] + 64'(u_top.u_soc.prb_valid[h] && u_top.u_soc.prb_ready[h]);
+        n_replay[h]  <= n_replay[h] + 64'(u_top.u_soc.g_p[h].u_core.replay && u_top.u_soc.g_p[h].u_core.exc.cause[0]);
+        n_spoiled[h] <= n_spoiled[h] + 64'(u_top.u_soc.g_p[h].u_core.u_dcache.p_match != '0);
       end
     end
   end
@@ -121,19 +152,19 @@ module tb_top #(
     localparam int unsigned H = PCORES + e;
     string line;
     always_ff @(posedge clk) begin
-      instrs[H] <= instrs[H] + longint'(u_soc.g_e[e].trace_valid);
+      instrs[H] <= instrs[H] + longint'(u_top.u_soc.g_e[e].trace_valid);
       // The line of an instruction that writes a register is complete only later.
-      if (rst_n && trace_fd[H] != 0 && u_soc.g_e[e].trace_wr) $fwrite(trace_fd[H], "%s %h\n", line, u_soc.g_e[e].trace_wr_data);
-      if (rst_n && trace_fd[H] != 0 && u_soc.g_e[e].trace_valid) begin
-        if (u_soc.g_e[e].trace_rd_we)
-          line <= $sformatf("%h %s%h %s%0d", u_soc.g_e[e].trace_pc, u_soc.g_e[e].trace_rvc ? "c" : "",
-                            u_soc.g_e[e].trace_instr, u_soc.g_e[e].trace_rd_f ? "f" : "x", u_soc.g_e[e].trace_instr[11:7]);
+      if (rst_n && trace_fd[H] != 0 && u_top.u_soc.g_e[e].trace_wr) $fwrite(trace_fd[H], "%s %h\n", line, u_top.u_soc.g_e[e].trace_wr_data);
+      if (rst_n && trace_fd[H] != 0 && u_top.u_soc.g_e[e].trace_valid) begin
+        if (u_top.u_soc.g_e[e].trace_rd_we)
+          line <= $sformatf("%h %s%h %s%0d", u_top.u_soc.g_e[e].trace_pc, u_top.u_soc.g_e[e].trace_rvc ? "c" : "",
+                            u_top.u_soc.g_e[e].trace_instr, u_top.u_soc.g_e[e].trace_rd_f ? "f" : "x", u_top.u_soc.g_e[e].trace_instr[11:7]);
         else
-          $fwrite(trace_fd[H], "%h %s%h\n", u_soc.g_e[e].trace_pc, u_soc.g_e[e].trace_rvc ? "c" : "", u_soc.g_e[e].trace_instr);
+          $fwrite(trace_fd[H], "%h %s%h\n", u_top.u_soc.g_e[e].trace_pc, u_top.u_soc.g_e[e].trace_rvc ? "c" : "", u_top.u_soc.g_e[e].trace_instr);
       end
       if (rst_n) begin
-        n_probe[H]   <= n_probe[H] + 64'(u_soc.prb_valid[H] && u_soc.prb_ready[H]);
-        n_spoiled[H] <= n_spoiled[H] + 64'(u_soc.g_e[e].u_core.u_dcache.p_mine);
+        n_probe[H]   <= n_probe[H] + 64'(u_top.u_soc.prb_valid[H] && u_top.u_soc.prb_ready[H]);
+        n_spoiled[H] <= n_spoiled[H] + 64'(u_top.u_soc.g_e[e].u_core.u_dcache.p_mine);
       end
     end
   end
@@ -141,13 +172,13 @@ module tb_top #(
   // Writes in the order in which they take effect. Two banks never have the same address.
   for (genvar b = 0; b < BANKS; b++) begin : g_w
     always_ff @(posedge clk)
-      if (rst_n && write_fd != 0 && u_soc.u_l2.g_bank[b].u_l2.s1_valid && u_soc.u_l2.g_bank[b].u_l2.s1_we
-          && u_soc.u_l2.g_bank[b].u_l2.s1_go && !u_soc.u_l2.g_bank[b].u_l2.sc_fail)
+      if (rst_n && write_fd != 0 && u_top.u_soc.u_l2.g_bank[b].u_l2.s1_valid && u_top.u_soc.u_l2.g_bank[b].u_l2.s1_we
+          && u_top.u_soc.u_l2.g_bank[b].u_l2.s1_go && !u_top.u_soc.u_l2.g_bank[b].u_l2.sc_fail)
         $fwrite(write_fd, "%h %h %h\n",
-                (40'({u_soc.u_l2.g_bank[b].u_l2.s1_line, 6'b0}) << $clog2(BANKS)) | 40'(b * 64) | 40'({u_soc.u_l2.g_bank[b].u_l2.s1_word, 3'b000}),
-                u_soc.u_l2.g_bank[b].u_l2.s1_atomic && !u_soc.u_l2.g_bank[b].u_l2.s1_sc ? u_soc.u_l2.g_bank[b].u_l2.at_new
-                                                                                      : u_soc.u_l2.g_bank[b].u_l2.s1_wdata,
-                u_soc.u_l2.g_bank[b].u_l2.s1_wstrb);
+                (40'({u_top.u_soc.u_l2.g_bank[b].u_l2.s1_line, 6'b0}) << $clog2(BANKS)) | 40'(b * 64) | 40'({u_top.u_soc.u_l2.g_bank[b].u_l2.s1_word, 3'b000}),
+                u_top.u_soc.u_l2.g_bank[b].u_l2.s1_atomic && !u_top.u_soc.u_l2.g_bank[b].u_l2.s1_sc ? u_top.u_soc.u_l2.g_bank[b].u_l2.at_new
+                                                                                      : u_top.u_soc.u_l2.g_bank[b].u_l2.s1_wdata,
+                u_top.u_soc.u_l2.g_bank[b].u_l2.s1_wstrb);
   end
 
   final begin
