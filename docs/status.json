@@ -47,6 +47,7 @@
     {"id": "G3", "core": "GPU", "what": "Noyce. 셰이더 컴파일러: GLSL과 SPIR-V의 일부", "state": "done"},
     {"id": "S1-1", "core": "SoC", "what": "나눠 쓰는 L2: 뱅크, 크로스바, 디렉터리, 원자 연산", "state": "done"},
     {"id": "S1-2", "core": "SoC", "what": "Henosis. P-core 2개와 E-core 4개: 일관된 메모리", "state": "done"},
-    {"id": "S1-3", "core": "SoC", "what": "Henosis. 부트 ROM, PLIC, UART, AXI4", "state": "done"}
+    {"id": "S1-3", "core": "SoC", "what": "Henosis. 부트 ROM, PLIC, UART, AXI4", "state": "done"},
+    {"id": "S1-4", "core": "SoC", "what": "Henosis. GPU 8코어가 CPU와 L2를 같이 쓴다", "state": "doing"}
   ]
 }
