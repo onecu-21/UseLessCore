@@ -8,7 +8,7 @@ module s_top
     parameter int unsigned ECORES   = 4,
     parameter int unsigned GCORES   = 8,   // 0: no GPU
     parameter int unsigned BANKS    = 8,
-    parameter int unsigned CHANNELS = 4,   // of the memory: power of two, not more than banks
+    parameter int unsigned CHANNELS = 1,   // of the memory: power of two, not more than banks
     parameter int unsigned L2_SETS  = 128,
     parameter int unsigned L2_WAYS  = 8,
     parameter int unsigned L3_SETS  = 256,

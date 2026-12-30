@@ -13,7 +13,7 @@ module tb_top #(
     parameter int unsigned ECORES      = 4,
     parameter int unsigned GCORES      = 0,
     parameter int unsigned BANKS       = 8,
-    parameter int unsigned CHANNELS    = 4,
+    parameter int unsigned CHANNELS    = 1,
     parameter int unsigned L2_SETS     = 128,
     parameter int unsigned L2_WAYS     = 8,
     parameter int unsigned L3_SETS     = 256,
