@@ -118,6 +118,7 @@ module p_lsu
     output logic                rd_atomic,   // the same, for atomics
     output logic                rd_rl,
     output logic [4:0]          rd_funct5,
+    output logic [7:0]          rd_strb,
     output logic                rd_oldest,
     output logic [LP-1:0][63:3] rd_addr,
     output logic [LP-1:0]       rsp_kill,    // the read must not fetch a line
@@ -461,6 +462,7 @@ module p_lsu
   assign rd_atomic = pick[SP].atomic;
   assign rd_rl     = pick[SP].rl;
   assign rd_funct5 = pick[SP].funct5;
+  assign rd_strb   = pick[SP].mask;
   assign rd_oldest = pick_valid[SP] && pick[SP].rob == rob_head && pick[SP].sq == sq_head;
 
   assign st       = sq[sq_head[SqW-1:0]];

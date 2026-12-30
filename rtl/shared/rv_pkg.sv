@@ -98,6 +98,14 @@ package rv_pkg;
     return ((addr ^ base) & ~(size - 64'd1)) == '0;
   endfunction
 
+  // Device registers may be in several regions. Unused entries repeat another one.
+  localparam int unsigned IO_REGIONS = 4;
+  typedef logic [IO_REGIONS-1:0][63:0] regions_t;
+  function automatic logic in_regions(input logic [63:0] addr, input regions_t base, input regions_t size);
+    in_regions = 1'b0;
+    for (int i = 0; i < IO_REGIONS; i++) if (in_region(addr, base[i], size[i])) in_regions = 1'b1;
+  endfunction
+
   // CSR addresses
   localparam logic [11:0] CSR_CYCLE         = 12'hC00;
   localparam logic [11:0] CSR_TIME          = 12'hC01;

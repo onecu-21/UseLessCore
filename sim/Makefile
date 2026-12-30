@@ -21,7 +21,8 @@
 #                           with a model step by step (see gpu.mk)
 #   make -C sim synth_gpu   the same for the GPU
 #   make -C sim soc         two P-cores and four E-cores: random programs, litmus tests, locks
-#                           and queues, the required tests, benchmarks (see soc.mk)
+#                           and queues, the required tests, boot ROM and devices, benchmarks
+#                           (see soc.mk)
 #   make -C sim synth_soc   synthesize what connects the cores, without cores and caches
 #   make -C sim check       all of the above
 #   make -C sim timing_e_core timing_p_core timing_memsys timing_gpu  estimate the longest path with a
@@ -149,15 +150,18 @@ ucache: $(foreach c,1 2 3 4,$(BUILD)/ucache_$(c)/Vtb_ucache)
 L2_fast := -GMEM_LAT=1
 L2_slow := -GMEM_STALL=1
 L2_full := -GCORES=6 -GOTHERS=8 -GBANKS=8 -GSMALL=0
+# The memory so far away that the queues of the AXI port fill up
+L2_far  := -GCORES=6 -GOTHERS=8 -GBANKS=8 -GMEM_LAT=300 -GMEM_STALL=1
 L2_SEEDS ?= 1 2 3 4
-$(BUILD)/l2_%/Vtb_l2: $(ROOT)/rtl/soc/s_pkg.sv $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv rv_ucache.sv) $(ROOT)/rtl/soc/s_l2.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/l2/tb_l2.sv
+$(BUILD)/l2_%/Vtb_l2: $(ROOT)/rtl/soc/s_pkg.sv $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv rv_ucache.sv) $(addprefix $(ROOT)/rtl/soc/,s_l2.sv s_axi.sv) $(ROOT)/tb/axi_mem.sv $(ROOT)/tests/l2/tb_l2.sv
 	@mkdir -p $(BUILD)
 	verilator --binary -j $(JOBS) --timing --assert -Wall -Wno-SYNCASYNCNET -Wno-BLKSEQ -Wno-UNUSEDSIGNAL -O3 -CFLAGS -O2 \
 	  --top-module tb_l2 $(L2_$*) --Mdir $(@D) $^
 
-l2: $(foreach c,fast slow full,$(BUILD)/l2_$(c)/Vtb_l2)
-	@for t in $^; do for a in +fair +speed $(L2_SEEDS:%=+seed=%); do echo "$$t $$a"; done; done | xargs -P $(JOBS) -L1 timeout 300 > $(BUILD)/l2.log 2>&1; \
-	  grep -v "^- " $(BUILD)/l2.log; test $$(grep -c "^PASS" $(BUILD)/l2.log) = $$((3 * $(words $(L2_SEEDS)) + 3))
+l2: $(foreach c,fast slow full far,$(BUILD)/l2_$(c)/Vtb_l2)
+	@(for t in $(filter-out %/l2_far/Vtb_l2,$^); do for a in +fair +speed $(L2_SEEDS:%=+seed=%); do echo "$$t $$a"; done; done; \
+	  for s in $(L2_SEEDS); do echo "$(BUILD)/l2_far/Vtb_l2 +seed=$$s +n=200000"; done) | xargs -P $(JOBS) -L1 timeout 300 > $(BUILD)/l2.log 2>&1; \
+	  grep -v "^- " $(BUILD)/l2.log; test $$(grep -c "^PASS" $(BUILD)/l2.log) = $$((4 * $(words $(L2_SEEDS)) + 3))
 
 $(BUILD)/selftest/Vtb_top: $(ROOT)/tb/selftest/tb_top.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tb/sim_main.cpp
 	verilator $(VFLAGS) --top-module tb_top --Mdir $(BUILD)/selftest $^
@@ -197,9 +201,9 @@ $(BUILD)/synth/e_core.v: $(E_RTL)
 $(BUILD)/synth/p_core.v: $(P_RTL)
 $(BUILD)/synth/g_top.v: $(GPU_RTL)
 $(BUILD)/synth/rv_memsys.v: $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv) $(MEM_RTL)
-$(BUILD)/synth/s_soc.v: $(SOC_RTL)
+$(BUILD)/synth/s_top.v: $(SOC_RTL)
 $(BUILD)/synth/s_l2.v: $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv rv_ucache.sv) $(filter %s_pkg.sv %s_l2.sv,$(SOC_ONLY))
-$(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys g_top s_l2 s_soc):
+$(patsubst %,$(BUILD)/synth/%.v,$(CORES) rv_memsys g_top s_l2 s_top):
 	@mkdir -p $(@D)
 	$(SV2V) $^ > $@.tmp && mv $@.tmp $@
 
@@ -212,12 +216,12 @@ synth_e_core synth_p_core synth_rv_memsys synth_g_top: synth_%: $(BUILD)/synth/%
 	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox *rv_ram*; script $(ROOT)/sim/synth.ys'
 	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 
-# What is new in the SoC: the ports of the cores and the crossbar. The cores and
-# the caches in the banks are black boxes here.
-SYNTH_BOX_s_soc := *p_core* *e_core* *s_l2*
+# What is new in the SoC: the ports of the cores, the crossbar, the devices and the AXI4
+# port. The cores and the caches in the banks are black boxes here.
+SYNTH_BOX_s_top := *p_core* *e_core* *s_l2*
 SYNTH_BOX_s_l2  := *rv_ucache*
-synth_soc: synth_s_soc synth_s_l2
-synth_s_soc synth_s_l2: synth_%: $(BUILD)/synth/%.v
+synth_soc: synth_s_top synth_s_l2
+synth_s_top synth_s_l2: synth_%: $(BUILD)/synth/%.v
 	yosys -q -l $(BUILD)/synth/$*.log -p 'read_verilog $<; hierarchy -check -top $*; blackbox $(SYNTH_BOX_$*); script $(ROOT)/sim/synth.ys'
 	@grep -E 'umber of cells' $(BUILD)/synth/$*.log | tail -1
 

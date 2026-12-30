@@ -28,8 +28,11 @@ module p_core
     // Regions: see in_region for the rules. Any other address faults.
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,
     parameter logic [63:0] RAM_SIZE = 64'h20_0000,
-    parameter logic [63:0] IO_BASE  = 64'h0200_0000,  // device registers
-    parameter logic [63:0] IO_SIZE  = 64'h1_0000
+    // Instructions may also come from here, for a boot ROM
+    parameter logic [63:0] ROM_BASE = RAM_BASE,
+    parameter logic [63:0] ROM_SIZE = RAM_SIZE,
+    parameter regions_t IO_BASE  = {IO_REGIONS{64'h0200_0000}},  // device registers
+    parameter regions_t IO_SIZE  = {IO_REGIONS{64'h1_0000}}
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -59,7 +62,7 @@ module p_core
     output logic        d_req_we,
     output logic [63:0] d_req_addr,
     output logic [63:0] d_req_wdata,
-    output logic [ 7:0] d_req_wstrb,
+    output logic [ 7:0] d_req_wstrb,   // for reads from devices the bytes that are wanted
     output logic        d_req_atomic,  // LR, or with d_req_we an AMO or SC
     output logic [ 4:0] d_req_funct5,
     output logic        d_req_track,   // from now on there must be a probe before the line changes
@@ -177,7 +180,7 @@ module p_core
   assign ic_req_valid = f_req_valid && f_known;
   assign f_req_ready  = ic_req_ready && f_known;
   assign ic_req_addr  = f_pa;
-  assign ic_req_err   = f_pf || (f_xlate && !f_hit) || !f_pmp_ok || !in_region(f_pa, RAM_BASE, RAM_SIZE);
+  assign ic_req_err   = f_pf || (f_xlate && !f_hit) || !f_pmp_ok || !(in_region(f_pa, RAM_BASE, RAM_SIZE) || in_region(f_pa, ROM_BASE, ROM_SIZE));
 
   rv_pmp u_fetch_pmp (
       .pmp, .lo(f_pa[55:6]), .hi(f_pa[11:6]), .r(1'b0), .w(1'b0), .x(1'b1),
@@ -887,6 +890,7 @@ module p_core
   logic [LPORTS-1:0] dc_rd_valid, dc_rd_ready, dc_rsp_kill, dc_rsp_hit, dc_rsp_wait;
   logic dc_rd_unc, dc_rd_atomic, dc_rd_rl, dc_rd_oldest, dc_wr_valid, dc_wr_ready;
   logic [4:0] dc_rd_funct5;
+  logic [7:0] dc_rd_strb;
   logic [LPORTS-1:0][2:0] dc_rsp_id;
   logic [4:0] dc_fill;
   logic [LPORTS-1:0][63:3] dc_rd_addr;
@@ -953,7 +957,7 @@ module p_core
       .wake(ld_next_we), .wake_pdst(ld_next_pdst), .cancel(ld_cancel), .cancel_pdst(ld_cancel_preg),
       .wb_valid, .wb_we, .wb_pdst, .wb_rob, .wb_data,
       .rd_valid(dc_rd_valid), .rd_ready(dc_rd_ready), .rd_unc(dc_rd_unc), .rd_addr(dc_rd_addr), .rsp_kill(dc_rsp_kill),
-      .rd_atomic(dc_rd_atomic), .rd_rl(dc_rd_rl), .rd_funct5(dc_rd_funct5), .rd_oldest(dc_rd_oldest),
+      .rd_atomic(dc_rd_atomic), .rd_rl(dc_rd_rl), .rd_funct5(dc_rd_funct5), .rd_strb(dc_rd_strb), .rd_oldest(dc_rd_oldest),
       .rsp_hit(dc_rsp_hit), .rsp_rdata(dc_rsp_rdata), .rsp_wait(dc_rsp_wait), .rsp_id(dc_rsp_id), .fill(dc_fill),
       .wr_valid(dc_wr_valid), .wr_ready(dc_wr_ready), .wr_addr(dc_wr_addr), .wr_data(dc_wr_data), .wr_strb(dc_wr_strb)
   );
@@ -963,7 +967,7 @@ module p_core
   ) u_dcache (
       .clk, .rst_n, .wr_done(dc_wr_done), .prb_valid, .prb_take(prb_ready), .prb_line,
       .rd_valid(dc_rd_valid), .rd_ready(dc_rd_ready), .rd_unc(dc_rd_unc), .rd_addr(dc_rd_addr), .rsp_kill(dc_rsp_kill),
-      .rd_atomic(dc_rd_atomic), .rd_rl(dc_rd_rl), .rd_funct5(dc_rd_funct5), .rd_oldest(dc_rd_oldest),
+      .rd_atomic(dc_rd_atomic), .rd_rl(dc_rd_rl), .rd_funct5(dc_rd_funct5), .rd_strb(dc_rd_strb), .rd_oldest(dc_rd_oldest),
       .rsp_hit(dc_rsp_hit), .rsp_rdata(dc_rsp_rdata), .rsp_wait(dc_rsp_wait), .rsp_id(dc_rsp_id), .fill(dc_fill),
       .wr_valid(dc_wr_valid), .wr_ready(dc_wr_ready), .wr_addr(dc_wr_addr), .wr_data(dc_wr_data), .wr_strb(dc_wr_strb),
       .m_req_valid(d_req_valid), .m_req_ready(d_req_ready), .m_req_we(d_req_we),

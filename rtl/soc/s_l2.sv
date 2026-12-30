@@ -39,7 +39,9 @@ module s_l2
     input  logic [CORES-1:0]                prb_ready,
     output logic [CORES-1:0][ADDR_W-1:6]    prb_line,
 
-    // Memory: one response for every request, in order
+    // Memory: one response for every request, in order. Requests come as whole lines:
+    // 8 words without anything else in between. A read starts with the word that is
+    // wanted most and wraps around at the end of the line.
     output logic        m_req_valid,
     input  logic        m_req_ready,
     output logic        m_req_we,
@@ -282,7 +284,7 @@ module s_l2
         .m_req_wdata(x_wdata), .m_req_wstrb(x_wstrb), .m_rsp_valid(x_rsp), .m_rsp_rdata(x_rdata)
     );
     rv_ucache #(
-        .SETS(L3_SETS), .WAYS(L3_WAYS), .MSHRS(8), .QUEUE(Queue), .DATA_LAT(6), .ADDR_W(InAddr), .CORES(1)
+        .SETS(L3_SETS), .WAYS(L3_WAYS), .MSHRS(8), .QUEUE(Queue), .DATA_LAT(6), .ADDR_W(InAddr), .CORES(1), .WHOLE(1'b1)
     ) u_l3 (
         .clk, .rst_n,
         .req_valid(x_valid), .req_ready(x_ready), .req_we(x_we), .req_addr(x_addr), .req_wdata(x_wdata),
@@ -297,8 +299,7 @@ module s_l2
   end
 
   // -------------------------------------------------------------------- memory
-  // One port for all banks. A bank keeps its turn while it has more to send,
-  // up to a line, so that lines stay together.
+  // One port for all banks. A bank keeps its turn until its line is complete.
   localparam int unsigned MemQ = 64;  // power of two
   localparam int unsigned MW = $clog2(MemQ);
   logic [BW-1:0] turn, chosen, owner[MemQ];
@@ -308,13 +309,15 @@ module s_l2
   assign o_full = o_tail - o_head == (MW + 1)'(MemQ);
   always_comb begin
     chosen = turn;
-    for (int o = BANKS - 1; o >= 0; o--) if (mb_valid[turn+BW'(o)]) chosen = turn + BW'(o);
+    if (burst == '0) for (int o = BANKS - 1; o >= 0; o--) if (mb_valid[turn+BW'(o)]) chosen = turn + BW'(o);
+  end
+  always_comb begin
     for (int b = 0; b < BANKS; b++) begin
       mb_ready[b] = m_req_ready && !o_full && chosen == BW'(b);
       mb_rsp[b]   = m_rsp_valid && owner[o_head[MW-1:0]] == BW'(b);
     end
   end
-  assign m_req_valid = mb_valid != '0 && !o_full;
+  assign m_req_valid = mb_valid[chosen] && !o_full;
   assign m_req_we    = mb_we[chosen];
   assign m_req_addr  = mb_addr[chosen];
   assign m_req_wdata = mb_wdata[chosen];
@@ -330,8 +333,8 @@ module s_l2
     end else begin
       if (m_fire) begin
         o_tail <= o_tail + 1'b1;
-        burst  <= chosen == turn ? burst + 1'b1 : 3'd1;
-        turn   <= chosen == turn && burst == 3'd7 ? turn + 1'b1 : chosen;
+        burst  <= burst + 1'b1;
+        turn   <= burst == 3'd7 ? turn + 1'b1 : chosen;
       end
       if (m_rsp_valid) o_head <= o_head + 1'b1;
     end

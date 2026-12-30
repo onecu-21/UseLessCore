@@ -17,8 +17,8 @@ module p_agu
     parameter bit STORES = 1'b0,
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,
     parameter logic [63:0] RAM_SIZE = 64'h20_0000,
-    parameter logic [63:0] IO_BASE  = 64'h0200_0000,
-    parameter logic [63:0] IO_SIZE  = 64'h1_0000
+    parameter regions_t IO_BASE  = {IO_REGIONS{64'h0200_0000}},
+    parameter regions_t IO_SIZE  = {IO_REGIONS{64'h1_0000}}
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -158,7 +158,7 @@ module p_agu
   assign known   = !other && (!xlate || !canonical(va[63:38]) || hit || wf_hit);
   assign pf      = xlate && (!canonical(va[63:38]) || (hit ? perm : wf_hit && wf_pf));
   assign pa      = xlate ? {8'b0, ppn, va[11:0]} : va;
-  assign io      = in_region(pa, IO_BASE, IO_SIZE);
+  assign io      = in_regions(pa, IO_BASE, IO_SIZE);
   assign af      = bad_amo || !pmp_ok || !(io || in_region(pa, RAM_BASE, RAM_SIZE))
                 || (xlate && !hit) || (io && (op.atomic || odd));
   assign done     = known && (!split || second);

@@ -50,6 +50,7 @@ module p_dcache #(
     input  logic                rd_atomic,
     input  logic                rd_rl,
     input  logic [4:0]          rd_funct5,
+    input  logic [7:0]          rd_strb,   // the bytes that are wanted, for devices
     input  logic                rd_oldest, // oldest instruction, no older store in the queue
     input  logic [RP-1:0][63:3] rd_addr,
     input  logic [RP-1:0]       rsp_kill,  // the read of the cycle before must not fetch its line
@@ -91,6 +92,7 @@ module p_dcache #(
   logic [RP-1:0] s1_valid, hit, miss;
   logic s1_unc, s1_atomic, s1_rl, s1_oldest;
   logic [4:0] s1_funct5;
+  logic [7:0] s1_strb;
   logic [RP-1:0][63:3] s1_addr;
   logic w1_valid, w1_hold;
   logic [63:3] w1_addr;
@@ -316,7 +318,7 @@ module p_dcache #(
       unc_we     <= s1_atomic && s1_funct5 != 5'b00010;
       unc_funct5 <= s1_funct5;
       unc_wdata  <= wr_data;
-      unc_strb   <= wr_strb;
+      unc_strb   <= s1_atomic ? wr_strb : s1_strb;
     end
     if (wb_push) wb[wb_tail[WbW-1:0]] <= {w1_addr, w1_data, w1_strb};
     if (alloc) begin
@@ -327,6 +329,7 @@ module p_dcache #(
     s1_atomic <= rd_unc && rd_atomic;
     s1_rl     <= rd_rl;
     s1_funct5 <= rd_funct5;
+    s1_strb   <= rd_strb;
     s1_oldest <= rd_oldest;
     s1_addr <= rd_addr;
     if (!w1_hold) begin

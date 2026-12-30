@@ -1,10 +1,17 @@
 # UseLessCore
 
-SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core. P-core 2개와 E-core 4개를 일관된 메모리로 묶은 SoC, 그리고 전용 명령어 집합을 쓰는 GPU 하나.
+SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core. P-core 2개와 E-core 4개를 일관된 메모리로 묶은 SoC S1 Henosis, 그리고 전용 명령어 집합을 쓰는 GPU 하나.
+
+| 부분 | 지금 세대 | 이름 |
+|---|---|---|
+| P-core | P22 | Kateros |
+| E-core | E7 | Oxys |
+| GPU | G3 | Noyce |
+| SoC | S1-3 | Henosis |
 
 - 설계 계획: [docs/spec_plan.md](docs/spec_plan.md)
 - GPU 설계: [docs/gpu.md](docs/gpu.md), 명령어 집합: [docs/gpu_isa.md](docs/gpu_isa.md), 셰이더 컴파일러: [docs/gpu_compiler.md](docs/gpu_compiler.md)
-- SoC 설계: [docs/soc.md](docs/soc.md)
+- SoC(S1 Henosis) 설계: [docs/soc.md](docs/soc.md)
 - 구현 현황: [docs/status.md](docs/status.md) (`docs/status.json`에서 생성)
 
 ## 받기
@@ -62,7 +69,7 @@ make -C sim testfloat  # 부동소수점 연산기를 TestFloat와 비교
 make -C sim e_core     # E-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim p_core     # P-core 필수 테스트. 명령마다 Spike와 비교
 make -C sim rand       # 랜덤 프로그램을 두 코어에서 실행하고 Spike와 비교
-make -C sim soc        # P-core 2개와 E-core 4개: 메모리 순서, 잠금과 큐, 필수 테스트, 지연 측정
+make -C sim soc        # P-core 2개와 E-core 4개: 메모리 순서, 잠금과 큐, 필수 테스트, 부트 ROM과 장치, 지연 측정
 make -C sim gpu        # GPU: TestFloat, 커널, 랜덤 프로그램과 셰이더를 기준 모델과 비교
 make -C sim bench      # 벤치마크를 Spike와 비교하고 IPC를 측정
 make -C sim synth_e_core synth_p_core  # 합성 확인 (Yosys). P-core는 약 17분

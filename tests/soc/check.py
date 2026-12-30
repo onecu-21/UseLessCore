@@ -28,6 +28,7 @@ from pathlib import Path
 
 LOAD, LOAD_FP, STORE, STORE_FP, AMO, FENCE = 0x03, 0x07, 0x23, 0x27, 0x2F, 0x0F
 M64 = 2**64 - 1
+RAM = 0x80000000
 
 
 def signed(x, bits):
@@ -76,7 +77,9 @@ def accesses(hart, path):
         size = 1 << (funct3 & 3)
         rd = int(f[3], 16) if len(f) == 4 else None
         op = None
-        if opcode in (LOAD, LOAD_FP) and rd is not None:
+        if pc < RAM:
+            pass  # the boot ROM uses only itself and the serial port
+        elif opcode in (LOAD, LOAD_FP) and rd is not None:
             addr = rs1 + signed(ins >> 20, 12) & M64
             if size >= 4 and addr % size == 0:
                 op = Op(hart, index, pc, "load")
