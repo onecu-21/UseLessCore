@@ -46,14 +46,20 @@ static LINE vu64 served[HARTS][2];  // by M and by S mode context
 static LINE vu64 count[32];
 static LINE vu64 empty_claims;
 static volatile char got[64];
-static vu64 got_n, thre_n;
+static vu64 echo_bad;
+static vu64 got_n, thre_n, level_at, timeout_at;
 static void uart_irq(void) {
   for (;;) {
     int i = UART[IIR] & 15;
     if (i & 1) return;
-    if (i == 4 || i == 12)
-      while (UART[LSR] & 1) got[got_n++ & 63] = UART[RBR];
-    else if (i == 2) thre_n++;
+    if (i == 4 || i == 12) {
+      if (i == 4) level_at = got_n;
+      else timeout_at = got_n;
+      for (int e; (e = UART[LSR]) & 1;) {
+        echo_bad |= e & 0x9e;
+        got[got_n++ & 63] = UART[RBR];
+      }
+    } else if (i == 2) thre_n++;
     else if (i == 6) (void)UART[LSR];
     else fail("IIR", i, 0);
   }
@@ -165,10 +171,21 @@ static void uart(void) {
   UART[IIR] = 0x81;
   UART[IER] = 1;
   got_n = 0;
-  for (int i = 0; i < 11; i++) UART[RBR] = 100 + i;
-  for (int i = 0; i < 4000 && got_n < 11; i++) __asm__ volatile("");
+  level_at = timeout_at = 99;
+  for (int i = 0; i < 8; i++) UART[RBR] = 100 + i;
+  while (got_n < 8) {
+  }
+  check("the level", level_at, 0);
+  check("no timeout", timeout_at, 99);
+  level_at = 99;
+  for (int i = 8; i < 11; i++) UART[RBR] = 100 + i;
+  idle();
+  for (int i = 0; i < 20; i++) (void)UART[SCR];
+  check("too few", got_n, 8);
   while (got_n < 11) {
   }
+  check("not the level", level_at, 99);
+  check("timeout", timeout_at, 8);
   for (int i = 0; i < 11; i++) check("interrupts: byte", got[i], 100 + i);
   uint64_t before = thre_n;
   UART[IER] = 2;
@@ -176,6 +193,13 @@ static void uart(void) {
   }
   UART[RBR] = 1;
   while (thre_n == before + 1) {
+  }
+  idle();
+  UART[IER] = 0;
+  (void)UART[IER];
+  check("not again", thre_n, before + 2);
+  UART[IER] = 2;  // the FIFO is empty: says so once more
+  while (thre_n == before + 2) {
   }
   UART[IER] = 0;
   idle();
@@ -197,8 +221,13 @@ static void uart(void) {
     }
     CSR("csrs", mstatus, 8);
     check("echo", got[i], 'B' + i);
+    // The testbench checks the parity, and sends it.
+    idle();
+    UART[LCR] = 3 | (i % 5 ? 8 : 0) | (i % 5 / 2) << 4;
   }
   UART[IER] = 0;
+  check("echo: no errors", echo_bad, 0);
+  UART[LCR] = 3;
 #endif
   UART[MCR] = 0;
   ENABLE(0) = 0;
@@ -243,6 +272,15 @@ static void plic(void) {
   PRIO(5) = 1;
   check("the last", CLAIM(0), 5);
   CLAIM(0) = 5;
+  // The end of something that was not claimed does not count.
+  line(4, 1);
+  line(4, 0);
+  CLAIM(0) = 4;
+  check("claim after a wrong end", CLAIM(0), 4);
+  line(4, 1);
+  check("claimed, the level does not count", PENDING, 0);
+  line(4, 0);
+  CLAIM(0) = 4;
   check("all quiet", PENDING, 0);
   ENABLE(0) = 0;
   THRESHOLD(0) = 0;
@@ -253,9 +291,10 @@ static LINE vu64 stop;
 static void crowd(int hart) {
   if (hart == 0)
     for (int s = 11; s < 32; s++) PRIO(s) = 1 + s % 7;
-  // Even harts listen as M mode, odd ones as S mode.
-  ENABLE(2 * hart) = hart & 1 ? 0 : 0xfffff800u;
-  ENABLE(2 * hart + 1) = hart & 1 ? 0xfffff800u : 0;
+  // Even harts listen as M mode, odd ones as S mode. Most interrupts go to all, and the
+  // fastest hart gets them; 11 to 13 are for the even ones only, 14 to 16 for the odd ones.
+  ENABLE(2 * hart) = hart & 1 ? 0 : 0xfffff800u & ~(7u << 14);
+  ENABLE(2 * hart + 1) = hart & 1 ? 0xfffff800u & ~(7u << 11) : 0;
   THRESHOLD(2 * hart) = 0;
   THRESHOLD(2 * hart + 1) = 0;
   barrier();
@@ -314,16 +353,14 @@ int main(int hart) {
   }
   barrier();
   crowd(hart);
-  uint64_t sum = 0, busy = 0;
+  uint64_t sum[2] = {0, 0};
   if (hart == 0) {
     for (int h = 0; h < HARTS; h++) {
       print("hart "), number(h), print(" served "), number(served[h][0]), put(' '), number(served[h][1]), put('\n');
-      sum += served[h][0] + served[h][1];
-      busy += served[h][0] + served[h][1] != 0;
+      sum[0] += served[h][0], sum[1] += served[h][1];
     }
     print("too late "), number(empty_claims), put('\n');
-    if (busy < 2) fail("only one hart takes interrupts", busy, sum);
-    if (served[1][1] == 0) fail("nothing for S mode", busy, sum);
+    if (sum[0] == 0 || sum[1] == 0) fail("no interrupts for one mode", sum[0], sum[1]);
     finish(1);
   }
   for (;;) __asm__ volatile("wfi");

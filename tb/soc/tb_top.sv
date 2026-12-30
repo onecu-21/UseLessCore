@@ -43,13 +43,22 @@ module tb_top #(
   ) u_mem (.*);
   assert property (@(posedge clk) disable iff (!rst_n) !mem_error);
 
-  // The serial line: what comes out is printed with +uart, and compared with nothing.
-  // +echo sends every character back, one higher (for tests of the receiver).
-  // 16 cycles for each bit, as the boot ROM sets it; a program should keep that.
+  // The serial line: what comes out is printed with +uart. +echo sends every character
+  // back, one higher and a little faster, for the clocks of two ports are never the same.
+  // 8 data bits of 16 cycles each, as the boot ROM sets it. Only the parity may change.
   logic [31:1] ext_irq;
   logic uart_on, echo, back;
   logic [7:0] u_sh, e_ch;
   int u_n = 0, e_n = 0;
+  logic [5:3] fmt;  // parity: stick, even, on
+  assign fmt = u_top.u_periph.u_uart.lcr[5:3];
+  function automatic logic parity(input logic [7:0] ch);
+    case (fmt)
+      3'b001:  return $countones(ch) % 2 == 0;  // odd with the parity bit
+      3'b011:  return $countones(ch) % 2 == 1;
+      default: return !fmt[4];
+    endcase
+  endfunction
   initial begin
     uart_on = $test$plusargs("uart") != 0;
     echo    = $test$plusargs("echo") != 0;
@@ -66,19 +75,25 @@ module tb_top #(
       end else begin
         u_n <= u_n + 1;
         if (u_n % 16 == 7 && u_n > 16 && u_n < 144) u_sh <= {uart_tx, u_sh[7:1]};
-        if (u_n == 151) begin
+        if (fmt[3] && u_n == 151) assert (uart_tx == parity(u_sh)) else $error("parity");
+        if (u_n == (fmt[3] ? 167 : 151)) begin
           u_n <= 0;
           assert (uart_tx) else $error("no stop bit");
           if (uart_on) $write("%c", u_sh);
           if (echo && u_sh >= 8'h20) begin
             e_ch <= u_sh + 1'b1;
-            e_n  <= 160;
+            e_n  <= 1;
           end
         end
       end
       if (e_n != 0) begin
-        e_n  <= e_n - 1;
-        back <= e_n > 144 ? 1'b0 : e_n > 16 ? e_ch[(144 - e_n) / 16] : 1'b1;
+        e_n  <= e_n == 171 ? 0 : e_n + 1;
+        case (e_n * 10 / 156)  // 15.6 cycles for each bit
+          0:                      back <= 1'b0;
+          1, 2, 3, 4, 5, 6, 7, 8: back <= e_ch[3'(e_n * 10 / 156 - 1)];
+          9:                      back <= !fmt[3] || parity(e_ch);
+          default:                back <= 1'b1;
+        endcase
       end
     end
   end
