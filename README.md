@@ -2,6 +2,13 @@
 
 SystemVerilog로 처음부터 만드는 64비트 RISC-V 코어 두 개: 고성능 P-core와 저전력 E-core. P-core 2개와 E-core 4개를 일관된 메모리로 묶은 SoC S1 Henosis, 그리고 전용 명령어 집합을 쓰는 GPU 하나.
 
+| 부분 | 지금 세대 | 이름 |
+|---|---|---|
+| P-core | P22 | Kateros |
+| E-core | E7 | Oxys |
+| GPU | G3 | Noyce |
+| SoC | S1-2 | Henosis |
+
 - 설계 계획: [docs/spec_plan.md](docs/spec_plan.md)
 - GPU 설계: [docs/gpu.md](docs/gpu.md), 명령어 집합: [docs/gpu_isa.md](docs/gpu_isa.md), 셰이더 컴파일러: [docs/gpu_compiler.md](docs/gpu_compiler.md)
 - SoC(S1 Henosis) 설계: [docs/soc.md](docs/soc.md)

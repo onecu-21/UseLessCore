@@ -1,5 +1,7 @@
 # UseLessCore GPU 설계
 
+지금 세대는 G3이고 이름은 Noyce다.
+
 벡터 엔진 여러 개로 된 코어를 가진 GPU다. 지금은 계산(compute)만 하고, 그림을 그리는 회로(래스터라이저, 텍스처)는 아직 없다. 목표는 OpenGL의 일부를 돌리는 것이다. 코드는 `rtl/gpu/`에 있고, 캐시, RAM, 메모리 중재기는 CPU 코어와 같은 모듈을 쓴다. 명령어 집합은 [gpu_isa.md](gpu_isa.md)에, GLSL과 SPIR-V 컴파일러는 [gpu_compiler.md](gpu_compiler.md)에 있다.
 
 ## 구조 (G2)
