@@ -16,7 +16,7 @@ a = p.parse_args()
 
 def run(job):
     config, name = job
-    cmd = [a.build / f"soc_{config}" / "Vtb_top", a.build / "soc_gpu" / f"{name}_{config}", "+max-cycles=30000000"]
+    cmd = [a.build / f"soc_{config}" / "Vtb_top", a.build / "soc_gpu" / f"{name}_{config}", "+max-cycles=30000000", "+stats3"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
         return config, name, r.returncode == 0 and "PASS" in r.stdout, (r.stdout + r.stderr).strip()
