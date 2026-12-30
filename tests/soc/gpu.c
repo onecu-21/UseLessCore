@@ -9,7 +9,7 @@
 #define PRIO(s) (*(vu32 *)(PLIC + 4 * (s)))
 #define ENABLE(c) (*(vu32 *)(PLIC + 0x2000 + 0x80 * (c)))
 #define CLAIM(c) (*(vu32 *)(PLIC + 0x200004 + 0x1000 * (c)))
-enum { START, PC, ARG, COUNT, CYCLES, INSTRS, THREAD_INSTRS, FAULT_PC, FAULT_GID, SIZE, IRQ };
+enum { START, PC, ARG, COUNT, CYCLES, INSTRS, THREAD_INSTRS, FAULT_PC, FAULT_GID, SIZE, IRQ, ENABLE_CORES };
 #define GPU_IRQ 9
 
 struct launch { uint32_t code, threads, flags, arg; };
@@ -111,6 +111,14 @@ static void cores(void) {
       }
     }
   }
+  // Only some of the cores
+  check("all cores", GPU[ENABLE_CORES], (1u << cores) - 1);
+  GPU[ENABLE_CORES] = 0;
+  check("not without cores", GPU[ENABLE_CORES], (1u << cores) - 1);
+  GPU[ENABLE_CORES] = 2;
+  check("fault", run(l->code, 5, 600), 0);
+  for (uint32_t i = 0; i < 600; i++) times[i]++, check("on core 1", ((vu32 *)gpu_output)[i] / per, 1);
+  GPU[ENABLE_CORES] = (1u << cores) - 1;
   // Registers do not change while it runs, and a second start does nothing.
   start(l->code, 77, 5000);
   check("busy", GPU[START], 1);
@@ -140,6 +148,15 @@ int main(int hart) {
 #ifdef CORES_TEST
     cores();
 #else
+#ifdef SCALE
+    // The same with 1, 2, 4 and all cores
+    uint32_t all = GPU[ENABLE_CORES];
+    for (uint32_t m = 1; m <= all; m = m * (m + 2)) {
+      GPU[ENABLE_CORES] = m;
+      print("cores "), number(m), put('\n');
+#else
+    {
+#endif
     for (int n = 0; gpu_launches[n].code; n++) {
       const struct launch *l = &gpu_launches[n];
       for (uint32_t i = 0; (l->flags & 4) && i < l->threads; i++) gpu_host[i] = i + 1000 * (n + 1);
@@ -151,6 +168,7 @@ int main(int hart) {
         print("launch "), number(n), print(" cycles "), number(GPU[CYCLES]), print(" seen by the CPU "), number(t),
             print(" instrs "), number(GPU[THREAD_INSTRS]), put('\n');
       if (l->flags & 2) for (uint32_t i = 0; i < l->threads; i++) check("result", gpu_result[i], 1);
+    }
     }
 #endif
     FENCE(rw, rw);

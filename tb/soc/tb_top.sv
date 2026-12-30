@@ -7,6 +7,7 @@
 //   +uart, +echo   print the serial output; answer it, see below
 //   +stats         cycles, and instructions of each hart
 //   +stats2        also events that say something about the coherence
+//   +stats3        words that the L2 and the memory moved while the GPU was busy
 module tb_top #(
     parameter int unsigned PCORES      = 2,
     parameter int unsigned ECORES      = 4,
@@ -197,7 +198,25 @@ module tb_top #(
                 u_top.u_soc.u_l2.g_bank[b].u_l2.s1_wstrb);
   end
 
+  // While the GPU works: requests to the banks by its cores and by the harts, words of the
+  // memory port, and cycles in which some core of the GPU waits for the L2
+  longint gb_cycles = 0, gb_gpu = 0, gb_harts = 0, gb_mem_r = 0, gb_mem_w = 0, gb_wait = 0;
+  if (GCORES != 0) begin : g_gb
+    always_ff @(posedge clk)
+      if (rst_n && u_top.g_gpu.u_gpu.busy) begin
+        gb_cycles <= gb_cycles + 1;
+        gb_gpu    <= gb_gpu + longint'($countones(u_top.g_req_valid & u_top.g_req_ready));
+        gb_harts  <= gb_harts + longint'($countones(u_top.u_soc.l_valid & u_top.u_soc.l_ready));
+        gb_wait   <= gb_wait + longint'($countones(u_top.g_req_valid & ~u_top.g_req_ready));
+        gb_mem_r  <= gb_mem_r + longint'(r_valid && r_ready);
+        gb_mem_w  <= gb_mem_w + longint'(w_valid && w_ready);
+      end
+  end
+
   final begin
+    if ($test$plusargs("stats3"))
+      $display("GPU busy %0d cycles: %0d words of the GPU (%0d waits), %0d of the harts, memory %0d read %0d written", gb_cycles,
+               gb_gpu, gb_wait, gb_harts, gb_mem_r, gb_mem_w);
     for (int h = 0; h < HARTS; h++) if (trace_fd[h] != 0) $fclose(trace_fd[h]);
     if (write_fd != 0) $fclose(write_fd);
     if ($test$plusargs("stats")) begin

@@ -17,6 +17,7 @@
 //        7  PC of the first fault         8  thread of the first fault
 //        9  size: engines, warps, lanes, cores, one byte each from the bottom
 //       10  bit 0: interrupt when a run ends; bit 1: a run has ended, write 1 to clear
+//       11  the cores that get threads, one bit each; not 0. After a reset all of them
 module g_top
   import g_pkg::*;
 #(
@@ -68,6 +69,7 @@ module g_top
   logic [31:0] pc, arg, count, cycles, instrs, thread_instrs, first_pc, first_gid;
   fault_e first_fault;
   logic irq_on, ended;
+  logic [CORES-1:0] enable;
   assign start = h_we && h_addr == 4'd0 && !busy;
   assign irq   = irq_on && ended;
 
@@ -101,7 +103,7 @@ module g_top
     logic [TW-1:0] threads_now;
     fault_e fault;
     assign take    = c_left != '0 && ready;
-    assign want[c] = c_left == '0 || (take && c_left <= 32'(LANES));
+    assign want[c] = enable[c] && (c_left == '0 || (take && c_left <= 32'(LANES)));
     assign mine    = give && chosen == CW'(c);
     always_comb begin
       for (int l = 0; l < LANES; l++) mask[l] = 32'(l) < c_left;
@@ -182,6 +184,7 @@ module g_top
       4'd8:    h_rdata = first_gid;
       4'd9:    h_rdata = {8'(CORES), 8'(LANES), 8'(WARPS), 8'(ENGINES)};
       4'd10:   h_rdata = {30'b0, ended, irq_on};
+      4'd11:   h_rdata = 32'(enable);
       default: h_rdata = '0;
     endcase
   end
@@ -202,6 +205,7 @@ module g_top
       first_pc      <= '0;
       first_gid     <= '0;
       irq_on        <= 1'b0;
+      enable        <= '1;
       ended         <= 1'b0;
     end else begin
       if (h_we && h_addr == 4'd10) begin
@@ -239,6 +243,7 @@ module g_top
           4'd1:    pc <= h_wdata;
           4'd2:    arg <= h_wdata;
           4'd3:    count <= h_wdata;
+          4'd11:   if (h_wdata[CORES-1:0] != '0) enable <= h_wdata[CORES-1:0];
           default: ;
         endcase
       end
