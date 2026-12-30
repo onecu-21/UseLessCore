@@ -59,6 +59,10 @@ static uint32_t run(uint32_t code, uint32_t arg, uint32_t threads) {
     while (GPU[START] & 1) {
     }
     check("ended without an interrupt", GPU[IRQ], 2);
+    GPU[IRQ] = 0;
+    check("only a 1 clears it", GPU[IRQ], 2);
+    GPU[IRQ] = 2;
+    check("cleared without an interrupt", GPU[IRQ], 0);
   }
   FENCE(i, r);
   return GPU[START];
