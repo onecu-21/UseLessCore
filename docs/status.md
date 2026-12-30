@@ -57,3 +57,4 @@
 | G3 | GPU | Noyce. 셰이더 컴파일러: GLSL과 SPIR-V의 일부 | 완료 |
 | S1-1 | SoC | 나눠 쓰는 L2: 뱅크, 크로스바, 디렉터리, 원자 연산 | 완료 |
 | S1-2 | SoC | Henosis. P-core 2개와 E-core 4개: 일관된 메모리 | 완료 |
+| S1-3 | SoC | Henosis. 부트 ROM, PLIC, UART, AXI4 | 진행 중 |
