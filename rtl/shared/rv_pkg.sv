@@ -99,7 +99,7 @@ package rv_pkg;
   endfunction
 
   // Device registers may be in several regions. Unused entries repeat another one.
-  localparam int unsigned IO_REGIONS = 4;
+  localparam int unsigned IO_REGIONS = 5;
   typedef logic [IO_REGIONS-1:0][63:0] regions_t;
   function automatic logic in_regions(input logic [63:0] addr, input regions_t base, input regions_t size);
     in_regions = 1'b0;

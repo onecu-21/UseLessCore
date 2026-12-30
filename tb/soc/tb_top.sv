@@ -10,6 +10,7 @@
 module tb_top #(
     parameter int unsigned PCORES      = 2,
     parameter int unsigned ECORES      = 4,
+    parameter int unsigned GCORES      = 0,
     parameter int unsigned BANKS       = 8,
     parameter int unsigned L2_SETS     = 128,
     parameter int unsigned L2_WAYS     = 8,
@@ -35,7 +36,7 @@ module tb_top #(
   logic [63:0] w_data, r_data;
   logic uart_rx, uart_tx, mem_error;
   s_top #(
-      .PCORES(PCORES), .ECORES(ECORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS),
+      .PCORES(PCORES), .ECORES(ECORES), .GCORES(GCORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS),
       .RESET_PC(BOOT_ROM != 0 ? s_map::ROM_BASE : 64'h8000_0000)
   ) u_top (.ext_irq, .*);
   axi_mem #(

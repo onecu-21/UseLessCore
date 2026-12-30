@@ -223,14 +223,12 @@ module s_l2
 
     req_t r;
     logic [CORES-1:0] src;
-    logic [N-1:0] src_all;
     always_comb begin
       r = '0;
       for (int a = 0; a < N; a++) if (grant[b][a]) r |= head[a];
     end
-    assign src_all = grant[b];
     assign more    = r.addr[5:3] != 3'd7 && !(stay && turns[others_turn] == 3'd6);
-    assign src     = src_all[CORES-1:0];
+    assign src     = CORES'(grant[b]);  // agents without a cache in the directory are nobody
 
     // Who asked, for the answers
     tag_t who[1<<TW];

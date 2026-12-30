@@ -1,11 +1,12 @@
-// S1 Henosis: two P-cores and four E-cores on one coherent memory (s_soc), with
-// their devices, a serial port, and an AXI4 port to the main memory. All harts start in
+// S1 Henosis: two P-cores, four E-cores and a GPU of eight cores on one memory (s_soc),
+// with their devices, a serial port, and an AXI4 port to the main memory. All harts start in
 // the boot ROM.
 module s_top
   import rv_pkg::*;
 #(
     parameter int unsigned PCORES   = 2,
     parameter int unsigned ECORES   = 4,
+    parameter int unsigned GCORES   = 8,   // 0: no GPU
     parameter int unsigned BANKS    = 8,
     parameter int unsigned L2_SETS  = 128,
     parameter int unsigned L2_WAYS  = 8,
@@ -55,18 +56,27 @@ module s_top
     input  logic              r_last
 );
   localparam int unsigned HARTS = PCORES + ECORES;
+  localparam int unsigned GP    = GCORES != 0 ? GCORES : 1;
   logic [HARTS-1:0] irq_m_soft, irq_m_timer, irq_m_ext, irq_s_ext;
   logic [63:0] mtime;
   logic m_req_valid, m_req_ready, m_req_we, m_rsp_valid, p_req_valid, p_req_we, p_rsp_valid;
   logic [63:0] m_req_addr, m_req_wdata, m_rsp_rdata, p_req_addr, p_req_wdata, p_rsp_rdata;
   logic [7:0] m_req_wstrb, p_req_wstrb;
 
+  logic [GP-1:0] g_req_valid, g_req_ready, g_req_we, g_rsp_valid;
+  logic [GP-1:0][63:0] g_req_addr, g_req_wdata, g_rsp_rdata;
+  logic [GP-1:0][7:0] g_req_wstrb;
+  logic gpu_we, gpu_irq;
+  logic [3:0] gpu_addr;
+  logic [31:0] gpu_wdata, gpu_rdata;
+
   s_soc #(
-      .PCORES(PCORES), .ECORES(ECORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS),
+      .PCORES(PCORES), .ECORES(ECORES), .GCORES(GCORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS),
       .L3_WAYS(L3_WAYS), .RESET_PC(RESET_PC), .RAM_BASE(RAM_BASE), .RAM_SIZE(RAM_SIZE), .ROM_BASE(s_map::ROM_BASE),
       .ROM_SIZE(s_map::ROM_SIZE), .IO_BASE(s_map::DEV_BASE), .IO_SIZE(s_map::DEV_SIZE)
   ) u_soc (
       .clk, .rst_n, .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime,
+      .g_req_valid, .g_req_ready, .g_req_we, .g_req_addr, .g_req_wdata, .g_req_wstrb, .g_rsp_valid, .g_rsp_rdata,
       .m_req_valid, .m_req_ready, .m_req_we, .m_req_addr, .m_req_wdata, .m_req_wstrb, .m_rsp_valid, .m_rsp_rdata,
       .p_req_valid, .p_req_ready(1'b1), .p_req_we, .p_req_addr, .p_req_wdata, .p_req_wstrb, .p_rsp_valid, .p_rsp_rdata
   );
@@ -75,8 +85,34 @@ module s_top
   ) u_periph (
       .clk, .rst_n, .req_valid(p_req_valid), .req_we(p_req_we), .req_addr(p_req_addr), .req_wdata(p_req_wdata),
       .req_strb(p_req_wstrb), .rsp_valid(p_rsp_valid), .rsp_rdata(p_rsp_rdata), .ext_irq, .uart_rx, .uart_tx,
-      .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime
+      .gpu_we, .gpu_addr, .gpu_wdata, .gpu_rdata, .gpu_irq, .irq_m_soft, .irq_m_timer, .irq_m_ext, .irq_s_ext, .mtime
   );
+
+  if (GCORES != 0) begin : g_gpu
+    localparam int unsigned VES = GCORES * 4;
+    logic busy, unused;
+    logic [VES-1:0] trace_valid;
+    logic [VES-1:0][2:0] trace_warp, trace_wr_warp;
+    logic [VES-1:0][31:0] trace_gid, trace_pc;
+    logic [VES-1:0][7:0] trace_mask, trace_fault, trace_mem, trace_wr;
+    logic [VES-1:0][5:0] trace_wr_rd;
+    logic [VES-1:0][7:0][31:0] trace_wr_data;
+    g_top #(
+        .CORES(GCORES), .MEM_BASE(RAM_BASE[31:0]), .MEM_BITS($clog2(RAM_SIZE))
+    ) u_gpu (
+        .clk, .rst_n, .h_we(gpu_we), .h_addr(gpu_addr), .h_wdata(gpu_wdata), .h_rdata(gpu_rdata), .busy, .irq(gpu_irq),
+        .m_req_valid(g_req_valid), .m_req_ready(g_req_ready), .m_req_we(g_req_we), .m_req_addr(g_req_addr),
+        .m_req_wdata(g_req_wdata), .m_req_wstrb(g_req_wstrb), .m_rsp_valid(g_rsp_valid), .m_rsp_rdata(g_rsp_rdata),
+        .trace_valid, .trace_warp, .trace_gid, .trace_pc, .trace_mask, .trace_fault, .trace_mem,
+        .trace_wr, .trace_wr_warp, .trace_wr_rd, .trace_wr_data
+    );
+    assign unused = &{1'b0, busy, trace_valid, trace_warp, trace_gid, trace_pc, trace_mask, trace_fault, trace_mem,
+                      trace_wr, trace_wr_warp, trace_wr_rd, trace_wr_data};
+  end else begin : g_no_gpu
+    logic unused;
+    assign unused = &{1'b0, gpu_we, gpu_addr, gpu_wdata, g_req_ready, g_rsp_valid, g_rsp_rdata};
+    assign {gpu_rdata, gpu_irq, g_req_valid, g_req_we, g_req_addr, g_req_wdata, g_req_wstrb} = '0;
+  end
   s_axi #(
       .ADDR_W(ADDR_W)
   ) u_axi (

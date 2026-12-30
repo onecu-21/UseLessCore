@@ -27,6 +27,7 @@ module tb_gpu #(
     output logic [31:0] t_wr_rd[ENGINES],
     output logic [31:0] t_wr_data[ENGINES*LANES]
 );
+  logic irq;
   logic m_valid, m_ready, m_we, m_rsp, m_err;
   logic [63:0] m_addr, m_wdata, m_rdata;
   logic [7:0] m_wstrb;
@@ -55,7 +56,7 @@ module tb_gpu #(
   g_top #(
       .ENGINES(ENGINES), .WARPS(WARPS), .LANES(LANES), .DCACHE_WAYS(DCACHE_WAYS)
   ) u_gpu (
-      .clk, .rst_n, .h_we, .h_addr, .h_wdata, .h_rdata, .busy,
+      .clk, .rst_n, .h_we, .h_addr, .h_wdata, .h_rdata, .busy, .irq,
       .m_req_valid(m_valid), .m_req_ready(m_ready), .m_req_we(m_we), .m_req_addr(m_addr),
       .m_req_wdata(m_wdata), .m_req_wstrb(m_wstrb), .m_rsp_valid(m_rsp), .m_rsp_rdata(m_rdata),
       .trace_valid(valid), .trace_warp(warp), .trace_gid(gid), .trace_pc(pc), .trace_mask(mask), .trace_fault(flt),
@@ -68,4 +69,5 @@ module tb_gpu #(
       .req_wdata(m_wdata), .req_wstrb(m_wstrb), .rsp_valid(m_rsp), .rsp_rdata(m_rdata), .rsp_err(m_err)
   );
   assert property (@(posedge clk) disable iff (!rst_n) !m_err);
+  assert property (@(posedge clk) disable iff (!rst_n) !irq);  // nobody has asked for it
 endmodule
