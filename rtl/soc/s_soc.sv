@@ -11,6 +11,7 @@ module s_soc
     parameter int unsigned ECORES  = 4,
     parameter int unsigned GCORES  = 0,    // others that use the memory: the cores of the GPU
     parameter int unsigned BANKS   = 8,    // of the L2 and L3, see s_l2
+    parameter int unsigned CHANNELS = 1,   // of the memory, see s_l2
     parameter int unsigned L2_SETS = 128,
     parameter int unsigned L2_WAYS = 8,
     parameter int unsigned L3_SETS = 256,
@@ -45,15 +46,15 @@ module s_soc
     output logic [GPORTS-1:0]       g_rsp_valid,
     output logic [GPORTS-1:0][63:0] g_rsp_rdata,
 
-    // Memory: one response for every request, in order
-    output logic        m_req_valid,
-    input  logic        m_req_ready,
-    output logic        m_req_we,
-    output logic [63:0] m_req_addr,
-    output logic [63:0] m_req_wdata,
-    output logic [ 7:0] m_req_wstrb,
-    input  logic        m_rsp_valid,
-    input  logic [63:0] m_rsp_rdata,
+    // Memory, for each channel: one response for every request, in order
+    output logic [CHANNELS-1:0]       m_req_valid,
+    input  logic [CHANNELS-1:0]       m_req_ready,
+    output logic [CHANNELS-1:0]       m_req_we,
+    output logic [CHANNELS-1:0][63:0] m_req_addr,
+    output logic [CHANNELS-1:0][63:0] m_req_wdata,
+    output logic [CHANNELS-1:0][ 7:0] m_req_wstrb,
+    input  logic [CHANNELS-1:0]       m_rsp_valid,
+    input  logic [CHANNELS-1:0][63:0] m_rsp_rdata,
 
     // Devices: the same, but only one request at a time. For reads the strobes are the
     // bytes that are wanted; an instruction fetch wants all, whatever they say.
@@ -167,7 +168,7 @@ module s_soc
   end
 
   s_l2 #(
-      .CORES(HARTS), .OTHERS(GCORES), .BANKS(BANKS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS)
+      .CORES(HARTS), .OTHERS(GCORES), .BANKS(BANKS), .CHANNELS(CHANNELS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS)
   ) u_l2 (
       .clk, .rst_n, .req_valid(a_valid), .req_ready(a_ready), .req(a_req), .rsp_valid(a_rsp), .rsp_rdata(a_rdata),
       .prb_valid, .prb_ready, .prb_line,

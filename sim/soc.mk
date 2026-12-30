@@ -12,15 +12,15 @@
 # full: two P-cores, four E-cores and all caches. small: caches so small that lines
 # leave them all the time, and a slow memory. In the others hart 0 is a P-core or an E-core.
 SOC_full  :=
-SOC_small := -GPCORES=2 -GECORES=2 -GBANKS=2 -GL2_SETS=4 -GL2_WAYS=2 -GL3_SETS=8 -GL3_WAYS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
-SOC_pe    := -GBOOT_ROM=0 -GPCORES=1 -GECORES=1 -GBANKS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
-SOC_ee    := -GBOOT_ROM=0 -GPCORES=0 -GECORES=2 -GBANKS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
+SOC_small := -GPCORES=2 -GECORES=2 -GBANKS=2 -GCHANNELS=2 -GL2_SETS=4 -GL2_WAYS=2 -GL3_SETS=8 -GL3_WAYS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
+SOC_pe    := -GBOOT_ROM=0 -GPCORES=1 -GECORES=1 -GBANKS=4 -GCHANNELS=1 -GMEM_LATENCY=5 -GMEM_STALL=1
+SOC_ee    := -GBOOT_ROM=0 -GPCORES=0 -GECORES=2 -GBANKS=4 -GCHANNELS=2 -GMEM_LATENCY=5 -GMEM_STALL=1
 # With the GPU: two of its cores and small caches, all eight of them, and everything
-SOC_gs    := -GBOOT_ROM=0 -GPCORES=1 -GECORES=1 -GGCORES=2 -GBANKS=2 -GL2_SETS=4 -GL2_WAYS=2 -GL3_SETS=8 -GL3_WAYS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
+SOC_gs    := -GBOOT_ROM=0 -GPCORES=1 -GECORES=1 -GGCORES=2 -GBANKS=2 -GCHANNELS=1 -GL2_SETS=4 -GL2_WAYS=2 -GL3_SETS=8 -GL3_WAYS=4 -GMEM_LATENCY=5 -GMEM_STALL=1
 SOC_g8    := -GBOOT_ROM=0 -GPCORES=0 -GECORES=2 -GGCORES=8
 SOC_all   := -GGCORES=8
-SOC_1p    :=-GPCORES=1 -GECORES=0
-SOC_1e    := -GPCORES=0 -GECORES=1
+SOC_1p    := -GPCORES=1 -GECORES=0 -GCHANNELS=1
+SOC_1e    := -GPCORES=0 -GECORES=1 -GCHANNELS=1
 SOC_HARTS_full  := 6
 SOC_HARTS_small := 4
 SOC_HARTS_pe    := 2
@@ -97,9 +97,9 @@ soc_share: $(BUILD)/soc_full/Vtb_top $(BUILD)/soc_prog/share_full
 
 # Programs of the GPU, started by hart 0 while the others work on the same lines
 SOC_GCONF := gs g8 all
-SOC_GPROG := cores $(GPU_KERNELS)
+SOC_GPROG := cores stream $(GPU_KERNELS)
 SOC_GOUT  := $(BUILD)/soc_gpu
-$(SOC_GOUT)/cores.S: $(SOC_SRC)/gpu/cores.s $(GPU_ASM) $(ROOT)/tools/gpu/embed.py $(GPU_T)/kernels/gpu.s
+$(SOC_GOUT)/cores.S $(SOC_GOUT)/stream.S: $(SOC_GOUT)/%.S: $(SOC_SRC)/gpu/%.s $(GPU_ASM) $(ROOT)/tools/gpu/embed.py $(GPU_T)/kernels/gpu.s
 	@mkdir -p $(@D)
 	python3 $(ROOT)/tools/gpu/embed.py $< -I $(GPU_T)/kernels -o $@
 $(GPU_KERNELS:%=$(SOC_GOUT)/%.S): $(SOC_GOUT)/%.S: $(GPU_T)/kernels/%.s $(GPU_ASM) $(ROOT)/tools/gpu/embed.py $(GPU_T)/kernels/gpu.s $(GPU_HOST:%=$(GPU_OUT)/want/%)

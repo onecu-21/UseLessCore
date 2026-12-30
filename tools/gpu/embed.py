@@ -2,9 +2,10 @@
 """Puts a GPU program into a program of the CPU: embed.py program.s -o out.S [--want FILE]
 
 The image starts at BASE; the section .gpu has to be linked there. Its symbols get the
-prefix gpu_. `gpu_want` is what the array `output` should hold in the end."""
+prefix gpu_. From the symbol `pattern` to the end, word n is n * 0x9e3779b1. `gpu_want` is what the array `output` should hold in the end."""
 import argparse
 import pathlib
+import struct
 
 import gasm
 
@@ -17,6 +18,10 @@ p.add_argument("-o", required=True, type=pathlib.Path)
 p.add_argument("--want", type=pathlib.Path)
 a = p.parse_args()
 image, symbols = gasm.assemble(a.source.read_text(), BASE, a.I or a.source.parent)
+if "pattern" in symbols:
+    at = symbols["pattern"] - BASE
+    words = (n * 0x9E3779B1 & 0xFFFFFFFF for n in range((len(image) - at) // 4))
+    image = image[:at] + b"".join(struct.pack("<I", w) for w in words)
 binary = a.o.with_suffix(".bin")
 binary.write_bytes(image)
 out = [f'  .section .gpu, "aw"\n  .incbin "{binary}"', '  .section .rodata\n  .balign 64\n  .globl gpu_want, gpu_want_size', "gpu_want:"]

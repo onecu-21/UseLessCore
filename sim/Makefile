@@ -148,8 +148,8 @@ ucache: $(foreach c,1 2 3 4,$(BUILD)/ucache_$(c)/Vtb_ucache)
 # cores, eight others, eight banks). Besides the random test: does everybody get
 # a turn (+fair), and how much do the banks deliver (+speed)?
 L2_fast := -GMEM_LAT=1
-L2_slow := -GMEM_STALL=1
-L2_full := -GCORES=6 -GOTHERS=8 -GBANKS=8 -GSMALL=0
+L2_slow := -GMEM_STALL=1 -GCHANNELS=2
+L2_full := -GCORES=6 -GOTHERS=8 -GBANKS=8 -GCHANNELS=4 -GSMALL=0
 # The memory so far away that the queues of the AXI port fill up
 L2_far  := -GCORES=6 -GOTHERS=8 -GBANKS=8 -GMEM_LAT=300 -GMEM_STALL=1
 L2_SEEDS ?= 1 2 3 4

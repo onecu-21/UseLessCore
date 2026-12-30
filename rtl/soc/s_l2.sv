@@ -12,12 +12,16 @@
 //   request   a buffer of two for every agent, then an arbiter for every bank
 //   response  each agent has slots that put the answers of the banks in order
 //   probe     one at a time for every core
+//
+// The memory has one or more channels. The banks share them evenly, so lines that follow
+// each other are on different channels.
 module s_l2
   import s_pkg::*;
 #(
     parameter int unsigned CORES   = 6,
     parameter int unsigned OTHERS  = 8,
     parameter int unsigned BANKS   = 8,    // power of two, at least 2
+    parameter int unsigned CHANNELS = 1,   // of the memory, power of two, not more than banks
     parameter int unsigned L2_SETS = 128,  // of one bank; 512 KiB in all
     parameter int unsigned L2_WAYS = 8,
     parameter int unsigned L3_SETS = 256,  // 2 MiB in all
@@ -39,17 +43,17 @@ module s_l2
     input  logic [CORES-1:0]                prb_ready,
     output logic [CORES-1:0][ADDR_W-1:6]    prb_line,
 
-    // Memory: one response for every request, in order. Requests come as whole lines:
+    // Memory, for each channel: one response for every request, in order. Requests come as whole lines:
     // 8 words without anything else in between. A read starts with the word that is
     // wanted most and wraps around at the end of the line.
-    output logic        m_req_valid,
-    input  logic        m_req_ready,
-    output logic        m_req_we,
-    output logic [63:0] m_req_addr,
-    output logic [63:0] m_req_wdata,
-    output logic [ 7:0] m_req_wstrb,
-    input  logic        m_rsp_valid,
-    input  logic [63:0] m_rsp_rdata
+    output logic [CHANNELS-1:0]       m_req_valid,
+    input  logic [CHANNELS-1:0]       m_req_ready,
+    output logic [CHANNELS-1:0]       m_req_we,
+    output logic [CHANNELS-1:0][63:0] m_req_addr,
+    output logic [CHANNELS-1:0][63:0] m_req_wdata,
+    output logic [CHANNELS-1:0][ 7:0] m_req_wstrb,
+    input  logic [CHANNELS-1:0]       m_rsp_valid,
+    input  logic [CHANNELS-1:0][63:0] m_rsp_rdata
 );
   localparam int unsigned BW = $clog2(BANKS);
   localparam int unsigned AW = N > 1 ? $clog2(N) : 1;
@@ -290,52 +294,65 @@ module s_l2
         .rsp_valid(x_rsp), .rsp_rdata(x_rdata),
         .prb_valid(no_probe), .prb_ready(1'b0), .prb_line(no_line),
         .m_req_valid(mb_valid[b]), .m_req_ready(mb_ready[b]), .m_req_we(mb_we[b]), .m_req_addr(y_addr),
-        .m_req_wdata(mb_wdata[b]), .m_req_wstrb(mb_wstrb[b]), .m_rsp_valid(mb_rsp[b]), .m_rsp_rdata
+        .m_req_wdata(mb_wdata[b]), .m_req_wstrb(mb_wstrb[b]), .m_rsp_valid(mb_rsp[b]), .m_rsp_rdata(m_rsp_rdata[b%CHANNELS])
     );
     assert property (@(posedge clk) disable iff (!rst_n) $onehot0(grant[b]));
     assert property (@(posedge clk) disable iff (!rst_n) b_rsp[b] |-> who_r != who_w);
   end
 
   // -------------------------------------------------------------------- memory
-  // One port for all banks. A bank keeps its turn until its line is complete.
+  // The banks of a channel take turns. A bank keeps its turn until its line is complete.
   localparam int unsigned MemQ = 64;  // power of two
   localparam int unsigned MW = $clog2(MemQ);
-  logic [BW-1:0] turn, chosen, owner[MemQ];
-  logic [2:0] burst;
-  logic [MW:0] o_head, o_tail;
-  logic o_full, m_fire;
-  assign o_full = o_tail - o_head == (MW + 1)'(MemQ);
-  always_comb begin
-    chosen = turn;
-    if (burst == '0) for (int o = BANKS - 1; o >= 0; o--) if (mb_valid[turn+BW'(o)]) chosen = turn + BW'(o);
-  end
-  always_comb begin
-    for (int b = 0; b < BANKS; b++) begin
-      mb_ready[b] = m_req_ready && !o_full && chosen == BW'(b);
-      mb_rsp[b]   = m_rsp_valid && owner[o_head[MW-1:0]] == BW'(b);
+  localparam int unsigned Share = BANKS / CHANNELS;  // banks of a channel
+  localparam int unsigned IW = Share > 1 ? $clog2(Share) : 1;
+  for (genvar c = 0; c < CHANNELS; c++) begin : g_channel
+    logic [IW-1:0] turn, chosen, owner[MemQ];
+    logic [Share-1:0] valid, we;
+    logic [Share-1:0][63:0] addr, wdata;
+    logic [Share-1:0][7:0] wstrb;
+    logic [2:0] burst;
+    logic [MW:0] o_head, o_tail;
+    logic o_full, m_fire;
+    // Bank c + CHANNELS * i is number i here.
+    for (genvar i = 0; i < Share; i++) begin : g_share
+      localparam int unsigned B = c + CHANNELS * i;
+      assign valid[i]    = mb_valid[B];
+      assign we[i]       = mb_we[B];
+      assign addr[i]     = mb_addr[B];
+      assign wdata[i]    = mb_wdata[B];
+      assign wstrb[i]    = mb_wstrb[B];
+      assign mb_ready[B] = m_req_ready[c] && !o_full && chosen == IW'(i);
+      assign mb_rsp[B]   = m_rsp_valid[c] && owner[o_head[MW-1:0]] == IW'(i);
     end
-  end
-  assign m_req_valid = mb_valid[chosen] && !o_full;
-  assign m_req_we    = mb_we[chosen];
-  assign m_req_addr  = mb_addr[chosen];
-  assign m_req_wdata = mb_wdata[chosen];
-  assign m_req_wstrb = mb_wstrb[chosen];
-  assign m_fire      = m_req_valid && m_req_ready;
-  always_ff @(posedge clk) if (m_fire) owner[o_tail[MW-1:0]] <= chosen;
-  always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-      turn   <= '0;
-      burst  <= '0;
-      o_head <= '0;
-      o_tail <= '0;
-    end else begin
-      if (m_fire) begin
-        o_tail <= o_tail + 1'b1;
-        burst  <= burst + 1'b1;
-        turn   <= burst == 3'd7 ? turn + 1'b1 : chosen;
+    assign o_full = o_tail - o_head == (MW + 1)'(MemQ);
+    always_comb begin
+      chosen = turn;
+      if (burst == '0)
+        for (int o = Share - 1; o >= 0; o--) if (valid[IW'(32'(turn) + o) & IW'(Share - 1)]) chosen = IW'(32'(turn) + o) & IW'(Share - 1);
+    end
+    assign m_req_valid[c] = valid[chosen] && !o_full;
+    assign m_req_we[c]    = we[chosen];
+    assign m_req_addr[c]  = addr[chosen];
+    assign m_req_wdata[c] = wdata[chosen];
+    assign m_req_wstrb[c] = wstrb[chosen];
+    assign m_fire         = m_req_valid[c] && m_req_ready[c];
+    always_ff @(posedge clk) if (m_fire) owner[o_tail[MW-1:0]] <= chosen;
+    always_ff @(posedge clk or negedge rst_n) begin
+      if (!rst_n) begin
+        turn   <= '0;
+        burst  <= '0;
+        o_head <= '0;
+        o_tail <= '0;
+      end else begin
+        if (m_fire) begin
+          o_tail <= o_tail + 1'b1;
+          burst  <= burst + 1'b1;
+          turn   <= burst == 3'd7 ? (turn + 1'b1) & IW'(Share - 1) : chosen;
+        end
+        if (m_rsp_valid[c]) o_head <= o_head + 1'b1;
       end
-      if (m_rsp_valid) o_head <= o_head + 1'b1;
     end
+    assert property (@(posedge clk) disable iff (!rst_n) m_rsp_valid[c] |-> o_head != o_tail);
   end
-  assert property (@(posedge clk) disable iff (!rst_n) m_rsp_valid |-> o_head != o_tail);
 endmodule

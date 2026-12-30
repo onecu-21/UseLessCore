@@ -8,7 +8,8 @@
 //
 // Each core has a memory port of its own. Threads go to the cores in blocks of
 // CHUNK: a core that has started all of its block gets the next one. Neighbours
-// often work on neighbouring data, so they should share a cache.
+// often work on neighbouring data, so they should share a cache. If there are too few
+// threads to give every core such a block, the blocks are smaller.
 //
 //   word 0  write: start, unless busy    read: bit 0 busy, bits 3:1 first fault
 //        1  PC      2  ARG      3  COUNT
@@ -26,7 +27,7 @@ module g_top
     parameter int unsigned WARPS = 8,
     parameter int unsigned LANES = 8,
     parameter int unsigned DCACHE_WAYS = 8,
-    parameter int unsigned CHUNK = 64,   // threads, a multiple of LANES
+    parameter int unsigned CHUNK = 64,   // threads, LANES times a power of two
     parameter logic [31:0] MEM_BASE = 32'h8000_0000,
     parameter int unsigned MEM_BITS = 23,  // everything else is a fault
     localparam int unsigned WarpW = $clog2(WARPS),
@@ -76,6 +77,7 @@ module g_top
   // ---------------------------------------------------------- blocks of threads
   // One core gets a block in each cycle; the cores take turns.
   logic [31:0] next, left;  // threads that no core has yet
+  logic [31:0] block, fitting;
   logic [CORES-1:0] want, working;
   logic [CW-1:0] last, chosen;
   logic give;
@@ -83,6 +85,10 @@ module g_top
     chosen = '0;
     for (int c = CORES - 1; c >= 0; c--) if (want[c]) chosen = CW'(c);
     for (int c = CORES - 1; c >= 0; c--) if (want[c] && CW'(c) > last) chosen = CW'(c);
+  end
+  always_comb begin
+    fitting = 32'(LANES);
+    for (int unsigned n = 2 * LANES; n <= CHUNK; n = 2 * n) if (count >= 32'(n * CORES)) fitting = 32'(n);
   end
   assign give = busy && left != '0 && want != '0;
 
@@ -123,7 +129,7 @@ module g_top
         threads_q[c] <= '0;
         fault_q[c]   <= FAULT_NONE;
       end else begin
-        if (mine) c_left <= left < 32'(CHUNK) ? left : 32'(CHUNK);
+        if (mine) c_left <= left < block ? left : block;
         else if (take) c_left <= c_left > 32'(LANES) ? c_left - 32'(LANES) : '0;
         working[c]   <= mine || c_left != '0 || !idle;
         warps_q[c]   <= warps_now;
@@ -197,6 +203,7 @@ module g_top
       count         <= '0;
       next          <= '0;
       left          <= '0;
+      block         <= '0;
       last          <= '0;
       cycles        <= '0;
       instrs        <= '0;
@@ -216,6 +223,7 @@ module g_top
         busy          <= 1'b1;
         next          <= '0;
         left          <= count;
+        block         <= fitting;
         cycles        <= '0;
         instrs        <= '0;
         thread_instrs <= '0;
@@ -225,8 +233,8 @@ module g_top
         instrs        <= instrs + warps_all;
         thread_instrs <= thread_instrs + threads_all;
         if (give) begin
-          next <= next + 32'(CHUNK);
-          left <= left > 32'(CHUNK) ? left - 32'(CHUNK) : '0;
+          next <= next + block;
+          left <= left > block ? left - block : '0;
           last <= chosen;
         end
         if (any_fault && first_fault == FAULT_NONE) begin
