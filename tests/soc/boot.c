@@ -163,7 +163,8 @@ static void uart(void) {
     t[k] = cycle() - c;
     (void)take();
   }
-  if (t[1] < 4 * t[0] || t[1] < 800 || t[0] > 300) fail("divisor", t[0], t[1]);
+  // 160 and 800 cycles, half a stop bit less or more, and perhaps misses in the caches
+  if (t[0] < 150 || t[0] > 500 || t[1] < 750 || t[1] > 1150) fail("divisor", t[0], t[1]);
   UART[LCR] = 0x83, UART[0] = 1, UART[LCR] = 3;
 
   // Interrupts, still in loopback: 8 bytes at once, the rest after a while, THRE
