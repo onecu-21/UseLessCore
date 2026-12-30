@@ -34,12 +34,19 @@ module tb_l2;
       .CORES(CORES), .OTHERS(OTHERS), .BANKS(BANKS), .L2_SETS(SMALL != 0 ? 4 : 128), .L2_WAYS(SMALL != 0 ? 2 : 8),
       .L3_SETS(SMALL != 0 ? 8 : 256), .L3_WAYS(SMALL != 0 ? 4 : 16), .SLOTS(SMALL != 0 ? 8 : 32)
   ) u (.*);
-  rv_mem #(
-      .SIZE_WORDS(WORDS), .LATENCY(MEM_LAT), .STALL(MEM_STALL)
-  ) u_mem (
+  logic aw_valid, aw_ready, w_valid, w_ready, w_last, b_valid, b_ready, ar_valid, ar_ready, r_valid, r_ready, r_last;
+  logic [39:0] aw_addr, ar_addr;
+  logic [7:0] aw_len, ar_len, w_strb;
+  logic [2:0] aw_size, ar_size;
+  logic [1:0] aw_burst, ar_burst, b_resp, r_resp;
+  logic [63:0] w_data, r_data;
+  s_axi u_axi (
       .clk, .rst_n, .req_valid(m_req_valid), .req_ready(m_req_ready), .req_we(m_req_we), .req_addr(m_req_addr),
-      .req_wdata(m_req_wdata), .req_wstrb(m_req_wstrb), .rsp_valid(m_rsp_valid), .rsp_rdata(m_rsp_rdata), .rsp_err(err)
+      .req_wdata(m_req_wdata), .req_wstrb(m_req_wstrb), .rsp_valid(m_rsp_valid), .rsp_rdata(m_rsp_rdata), .error(err), .*
   );
+  axi_mem #(
+      .SIZE_WORDS(WORDS), .LATENCY(MEM_LAT), .STALL(MEM_STALL)
+  ) u_mem (.*);
 
   typedef struct packed {
     logic        done;

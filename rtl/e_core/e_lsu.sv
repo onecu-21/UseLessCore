@@ -20,8 +20,8 @@ module e_lsu
 #(
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,
     parameter logic [63:0] RAM_SIZE = 64'h20_0000,
-    parameter logic [63:0] IO_BASE  = 64'h0200_0000,
-    parameter logic [63:0] IO_SIZE  = 64'h1_0000,
+    parameter regions_t IO_BASE  = {IO_REGIONS{64'h0200_0000}},
+    parameter regions_t IO_SIZE  = {IO_REGIONS{64'h1_0000}},
     parameter int unsigned TLB_DEPTH = 8
 ) (
     input  logic        clk,
@@ -126,7 +126,7 @@ module e_lsu
   assign known     = !xlate || !canonical || hit || wf_valid;
   assign pf        = xlate && (!canonical || (hit ? perm : wf_pf));
   assign pa        = xlate ? {8'b0, ppn, va[11:0]} : va;
-  assign io        = in_region(pa, IO_BASE, IO_SIZE);
+  assign io        = in_regions(pa, IO_BASE, IO_SIZE);
   assign af        = (atomic && odd) || !pmp_ok || !(io || in_region(pa, RAM_BASE, RAM_SIZE))
                   || (xlate && !hit) || (io && (atomic || odd));
   // A fault is reported one cycle later: this keeps the long way through the

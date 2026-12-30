@@ -150,7 +150,7 @@ L2_fast := -GMEM_LAT=1
 L2_slow := -GMEM_STALL=1
 L2_full := -GCORES=6 -GOTHERS=8 -GBANKS=8 -GSMALL=0
 L2_SEEDS ?= 1 2 3 4
-$(BUILD)/l2_%/Vtb_l2: $(ROOT)/rtl/soc/s_pkg.sv $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv rv_ucache.sv) $(ROOT)/rtl/soc/s_l2.sv $(ROOT)/tb/rv_mem.sv $(ROOT)/tests/l2/tb_l2.sv
+$(BUILD)/l2_%/Vtb_l2: $(ROOT)/rtl/soc/s_pkg.sv $(addprefix $(ROOT)/rtl/shared/,rv_ram.sv rv_amo_alu.sv rv_ucache.sv) $(addprefix $(ROOT)/rtl/soc/,s_l2.sv s_axi.sv) $(ROOT)/tb/axi_mem.sv $(ROOT)/tests/l2/tb_l2.sv
 	@mkdir -p $(BUILD)
 	verilator --binary -j $(JOBS) --timing --assert -Wall -Wno-SYNCASYNCNET -Wno-BLKSEQ -Wno-UNUSEDSIGNAL -O3 -CFLAGS -O2 \
 	  --top-module tb_l2 $(L2_$*) --Mdir $(@D) $^

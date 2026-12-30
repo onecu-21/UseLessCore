@@ -22,8 +22,11 @@ module e_core
     // Regions: see in_region for the rules. Any other address faults.
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,
     parameter logic [63:0] RAM_SIZE = 64'h20_0000,
-    parameter logic [63:0] IO_BASE  = 64'h0200_0000,  // device registers
-    parameter logic [63:0] IO_SIZE  = 64'h1_0000,
+    // Instructions may also come from here, for a boot ROM
+    parameter logic [63:0] ROM_BASE = RAM_BASE,
+    parameter logic [63:0] ROM_SIZE = RAM_SIZE,
+    parameter regions_t IO_BASE  = {IO_REGIONS{64'h0200_0000}},  // device registers
+    parameter regions_t IO_SIZE  = {IO_REGIONS{64'h1_0000}},
     parameter int unsigned ITLB_DEPTH = 8,
     parameter int unsigned DTLB_DEPTH = 8,
     parameter int unsigned GRAINS = 2,  // PMP answers that the fetch keeps, power of two
@@ -58,7 +61,7 @@ module e_core
     output logic        d_req_we,
     output logic [63:0] d_req_addr,
     output logic [63:0] d_req_wdata,
-    output logic [ 7:0] d_req_wstrb,
+    output logic [ 7:0] d_req_wstrb,  // for reads from devices the bytes that are wanted
     output logic        d_req_atomic,  // LR, or with d_req_we an AMO or SC
     output logic [ 4:0] d_req_funct5,
     output logic        d_req_track,   // from now on there must be a probe before the line changes
@@ -204,7 +207,7 @@ module e_core
   assign f_pf        = f_xlate && (!f_canonical || (f_hit ? f_perm : f_wf_pf));
   assign f_pa        = f_xlate ? {8'b0, f_ppn, f_va[11:0]} : f_va;
   assign f_bad       = f_checked && (f_pf || (f_xlate && !f_hit) || !f_pmp_ok
-                                   || !in_region(f_pa, RAM_BASE, RAM_SIZE));
+                                   || !(in_region(f_pa, RAM_BASE, RAM_SIZE) || in_region(f_pa, ROM_BASE, ROM_SIZE)));
   assign f_walk      = f_req && !f_known;
 
   // Both caches answer a hit in the next cycle. They write through, so the

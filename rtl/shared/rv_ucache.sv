@@ -36,6 +36,7 @@ module rv_ucache #(
     parameter int unsigned DATA_LAT = 2,   // cycles for reading the data RAM
     parameter int unsigned GATHER   = 15,  // cycles that a write waits for others
     parameter int unsigned ADDR_W   = 40,
+    parameter bit          WHOLE    = 1'b0, // to memory: the 8 words of a line follow each other
     parameter int unsigned CORES    = 1    // in the directory
 ) (
     input  logic        clk,
@@ -384,7 +385,9 @@ module rv_ucache #(
 
   // ----------------------------------------------------------------- lower level
   // Saved lines go before fetches. A line that is about to be saved cannot be
-  // fetched before that.
+  // fetched before that. If it was written completely meanwhile, it needs no fetch, but
+  // it may not get into the RAM before the old one is on its way: it could be saved
+  // first, and then the old one would overwrite it. Lines are saved in turn.
   logic [MSHRS-1:0] can_send, can_install;
   logic [MsW-1:0] send_i, inst_i, save_i;
   logic ev_send, m_fire, out_full;
@@ -398,27 +401,47 @@ module rv_ucache #(
       can_send[i] = ms_state[i] == BUSY && !ms_sent[i][3] && ms_wait[i] == '0
                  && (ms_mask[i] != '1 || ms_sent[i] != '0)  // nothing to fetch
                  && !(ev_busy && ev_line == ms_line[i]);
-      for (int j = 0; j < MSHRS; j++) if (ms_vdirty[j] && ms_vline[j] == ms_line[i]) can_send[i] = 1'b0;
       can_install[i] = ms_state[i] == BUSY && ms_got[i] == '1 && !ms_vdirty[i];
+      for (int j = 0; j < MSHRS; j++)
+        if (ms_vdirty[j] && ms_vline[j] == ms_line[i]) begin
+          can_send[i]    = 1'b0;
+          can_install[i] = 1'b0;
+        end
       if (can_send[i]) send_i = MsW'(i);
       if (can_install[i]) inst_i = MsW'(i);
       if (ms_vdirty[i]) save_i = MsW'(i);
     end
+    for (int i = MSHRS - 1; i >= 0; i--) if (ms_vdirty[i] && MsW'(i) > ev_m_q) save_i = MsW'(i);
+  end
+  // With WHOLE a line that has started is finished first, and an old line starts
+  // when all of it has been read.
+  logic part;  // a fetch is not complete
+  logic [MsW-1:0] part_i, now_i;
+  assign now_i = WHOLE && part ? part_i : send_i;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) part <= 1'b0;
+    else if (m_fire && !ev_send) part <= ms_sent[now_i][2:0] != 3'd7;
+  end
+  always_ff @(posedge clk) if (!part) part_i <= send_i;
+  logic [MsW-1:0] ev_m_q;  // the last one that was saved
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) ev_m_q <= '0;
+    else if (ev_busy) ev_m_q <= ev_m;
   end
   assign out_full    = out_tail - out_head >= (OutW + 1)'((1 << OutW) - 1);
-  assign ev_send     = ev_busy && ev_sent < ev_have;
+  assign ev_send     = ev_busy && (WHOLE ? ev_have[3] && !part : ev_sent < ev_have);
   assign m_req_valid = (ev_send || can_send != '0) && !out_full;
   assign m_req_we    = ev_send;
   assign m_req_wstrb = '1;
   assign m_req_wdata = ev_buf[ev_sent[2:0]];
   assign m_req_addr  = 64'(ev_send ? {ev_line, ev_sent[2:0], 3'b000}
-                                   : {ms_line[send_i], ms_first[send_i] + ms_sent[send_i][2:0], 3'b000});
+                                   : {ms_line[now_i], ms_first[now_i] + ms_sent[now_i][2:0], 3'b000});
   assign m_fire      = m_req_valid && m_req_ready;
   assign {rsp_we, rsp_m} = out[out_head[OutW-1:0]];
   assign rsp_word    = ms_first[rsp_m] + ms_recv[rsp_m];
 
   always_ff @(posedge clk) begin
-    if (m_fire) out[out_tail[OutW-1:0]] <= {ev_send, send_i};
+    if (m_fire) out[out_tail[OutW-1:0]] <= {ev_send, now_i};
     if (rd_out.valid && rd_out.evict) ev_buf[ev_have[2:0]] <= rd_word;
     if (!ev_busy) begin
       ev_m    <= save_i;
@@ -511,7 +534,7 @@ module rv_ucache #(
         end
         if (ms_state[i] == LINGER && ms_refs[i] == '0) ms_state[i] <= FREE;
       end
-      if (m_fire && !ev_send) ms_sent[send_i] <= ms_sent[send_i] + 1'b1;
+      if (m_fire && !ev_send) ms_sent[now_i] <= ms_sent[now_i] + 1'b1;
       if (m_rsp_valid && !rsp_we) begin
         ms_got[rsp_m][rsp_word] <= 1'b1;
         ms_recv[rsp_m]          <= ms_recv[rsp_m] + 1'b1;
@@ -577,5 +600,11 @@ module rv_ucache #(
   assert property (@(posedge clk) disable iff (!rst_n) s1_valid |-> $onehot0(hit_way) && $onehot0(ms_match));
   assert property (@(posedge clk) disable iff (!rst_n) s1_valid && ms_match != '0 |-> !hit);
   assert property (@(posedge clk) disable iff (!rst_n) m_rsp_valid |-> out_head != out_tail);
+  // Two old copies of one line would have no order.
+  for (genvar i = 0; i < MSHRS; i++) begin : g_check
+    for (genvar j = 0; j < i; j++) begin : g_pair
+      assert property (@(posedge clk) disable iff (!rst_n) ms_vdirty[i] && ms_vdirty[j] |-> ms_vline[i] != ms_vline[j]);
+    end
+  end
   assert property (@(posedge clk) disable iff (!rst_n) in_busy |-> ms_state[in_m] == INSTALL);
 endmodule
