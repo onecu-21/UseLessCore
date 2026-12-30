@@ -143,6 +143,7 @@ module s_axi #(
   assert property (@(posedge clk) disable iff (!rst_n) fire && !first |-> req_addr[ADDR_W-1:6] == cur_line && req_we == cur_we);
   assert property (@(posedge clk) disable iff (!rst_n) fire && first && req_we |-> req_addr[5:3] == '0);
   assert property (@(posedge clk) disable iff (!rst_n) b_valid |-> l_head != l_tail);
+  assert property (@(posedge clk) disable iff (!rst_n) l_tail - l_head <= (LW + 1)'(WRITES) && q_tail - q_head <= (QW + 1)'(QUEUE));
   assert property (@(posedge clk) disable iff (!rst_n) aw_valid && !aw_ready |=> aw_valid && $stable(aw_addr));
   assert property (@(posedge clk) disable iff (!rst_n) ar_valid && !ar_ready |=> ar_valid && $stable(ar_addr));
 endmodule
