@@ -49,6 +49,6 @@
     {"id": "S1-2", "core": "SoC", "what": "Henosis. P-core 2개와 E-core 4개: 일관된 메모리", "state": "done"},
     {"id": "S1-3", "core": "SoC", "what": "Henosis. 부트 ROM, PLIC, UART, AXI4", "state": "done"},
     {"id": "S1-4", "core": "SoC", "what": "Henosis. GPU 8코어가 CPU와 L2를 같이 쓴다", "state": "done"},
-    {"id": "S1-5", "core": "SoC", "what": "Henosis. OpenSBI와 Linux 부팅", "state": "doing"}
+    {"id": "S1-5", "core": "SoC", "what": "Henosis. OpenSBI와 Linux 부팅", "state": "done"}
   ]
 }
