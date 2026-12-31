@@ -342,7 +342,7 @@ int main(int hart) {
     int found = 0;
     for (int i = 0; i < 61; i++) found += ((vu64 *)0x10000)[i] == want;
     check("text in the boot ROM", found, 1);
-    check("byte of the ROM", *(volatile uint8_t *)0x10000, 0x73);
+    check("byte of the ROM", *(volatile uint8_t *)0x10000, 0x97);
     plic();
   }
   barrier();
