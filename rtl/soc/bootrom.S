@@ -59,6 +59,9 @@ others:
   sw zero, 0(t1)
   lw zero, 0(t1)        # it is gone
   csrwi mie, 0
+  li t1, 1024           # hart 0 is still waking up the rest: do not overtake it
+5:addi t1, t1, -1
+  bnez t1, 5b
   j go
   .balign 8
 hello:
