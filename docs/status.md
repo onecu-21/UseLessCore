@@ -59,3 +59,4 @@
 | S1-2 | SoC | Henosis. P-core 2개와 E-core 4개: 일관된 메모리 | 완료 |
 | S1-3 | SoC | Henosis. 부트 ROM, PLIC, UART, AXI4 | 완료 |
 | S1-4 | SoC | Henosis. GPU 8코어가 CPU와 L2를 같이 쓴다 | 완료 |
+| S1-5 | SoC | Henosis. OpenSBI와 Linux 부팅 | 진행 중 |
