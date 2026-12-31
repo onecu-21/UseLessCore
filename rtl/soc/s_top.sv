@@ -15,10 +15,12 @@ module s_top
     parameter int unsigned L3_WAYS  = 16,
     parameter logic [63:0] RESET_PC = s_map::ROM_BASE,
     parameter logic [63:0] RAM_BASE = 64'h8000_0000,
-    parameter logic [63:0] RAM_SIZE = 64'h20_0000,
+    parameter logic [63:0] RAM_SIZE = 64'h400_0000,  // at least the memory in the device tree
     parameter int unsigned SOURCES  = 32,
     parameter int unsigned TICK     = 1,
     parameter logic [15:0] UART_DIV = 16'd1,
+    parameter logic [63:0] DTB_ADDR = s_map::ROM_BASE + 64'h200,  // that one describes the default sizes
+    parameter logic [63:0] DTB_COPY = 64'h8200_0000,  // the boot ROM copies it to here
     localparam int unsigned ADDR_W  = s_pkg::ADDR_W
 ) (
     input  logic clk,
@@ -86,7 +88,7 @@ module s_top
       .p_req_valid, .p_req_ready(1'b1), .p_req_we, .p_req_addr, .p_req_wdata, .p_req_wstrb, .p_rsp_valid, .p_rsp_rdata
   );
   s_periph #(
-      .HARTS(HARTS), .SOURCES(SOURCES), .TICK(TICK), .UART_DIV(UART_DIV)
+      .HARTS(HARTS), .SOURCES(SOURCES), .TICK(TICK), .UART_DIV(UART_DIV), .DTB_ADDR(DTB_ADDR), .DTB_COPY(DTB_COPY)
   ) u_periph (
       .clk, .rst_n, .req_valid(p_req_valid), .req_we(p_req_we), .req_addr(p_req_addr), .req_wdata(p_req_wdata),
       .req_strb(p_req_wstrb), .rsp_valid(p_rsp_valid), .rsp_rdata(p_rsp_rdata), .ext_irq, .uart_rx, .uart_tx,

@@ -10,7 +10,9 @@ module s_periph
     parameter int unsigned HARTS    = 6,
     parameter int unsigned SOURCES  = 32,     // interrupts of the PLIC, with number 0
     parameter int unsigned TICK     = 1,      // clock cycles for each step of mtime
-    parameter logic [15:0] UART_DIV = 16'd1   // the boot ROM sets this: clock / (16 * baud)
+    parameter logic [15:0] UART_DIV = 16'd1,  // the boot ROM sets this: clock / (16 * baud)
+    parameter logic [63:0] DTB_ADDR = s_map::ROM_BASE + 64'h200,  // for the software: the device tree
+    parameter logic [63:0] DTB_COPY = 64'h0                       // see s_bootrom
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -50,9 +52,9 @@ module s_periph
   assign is_uart  = req_valid && in_region(req_addr, UART_BASE, UART_SIZE) && req_addr[11:3] == '0;
 
   s_bootrom #(
-      .UART_DIV(UART_DIV)
+      .UART_DIV(UART_DIV), .DTB_ADDR(DTB_ADDR), .DTB_COPY(DTB_COPY)
   ) u_rom (
-      .addr(req_addr[7:3]), .data(rom_data)
+      .addr(req_addr[12:3]), .data(rom_data)
   );
   rv_clint #(
       .HARTS(HARTS), .TICK(TICK)

@@ -1,0 +1,27 @@
+#!/bin/sh
+# The first program of Linux on S1 Henosis: shows the system and lets every hart work.
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+echo "== $(uname -srm) on $(cat /sys/firmware/devicetree/base/model 2>/dev/null)"
+grep -E "^processor|^hart|^mmu|^uarch" /proc/cpuinfo
+echo "== harts online: $(cat /sys/devices/system/cpu/online)"
+# On every hart one process, all at the same time
+n=$(nproc)
+i=0
+while [ $i -lt $n ]; do
+  taskset -c $i sh -c 'k=0; s=0; while [ $k -lt 200 ]; do s=$((s + k * k)); k=$((k + 1)); done; echo $s > /tmp/$0' $i &
+  i=$((i + 1))
+done
+wait
+i=0
+good=0
+while [ $i -lt $n ]; do
+  [ "$(cat /tmp/$i)" = 2646700 ] && good=$((good + 1))
+  i=$((i + 1))
+done
+echo "== right results from $good of $n harts"
+grep -E "ttyS0|IPI|timer" /proc/interrupts
+echo "== Henosis is up"
+exec setsid cttyhack sh

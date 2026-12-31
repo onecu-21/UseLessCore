@@ -23,6 +23,7 @@
 #   make -C sim soc         two P-cores and four E-cores: random programs, litmus tests, locks
 #                           and queues, the required tests, boot ROM and devices, benchmarks
 #                           (see soc.mk)
+#   make -C sim linux linux_ee linux_qemu  boot Linux (see linux.mk)
 #   make -C sim synth_soc   synthesize what connects the cores, without cores and caches
 #   make -C sim check       all of the above
 #   make -C sim timing_e_core timing_p_core timing_memsys timing_gpu  estimate the longest path with a
@@ -90,6 +91,7 @@ check: spike selftest cexp ucache l2 testfloat e_core p_core rand bench gpu soc 
 include $(ROOT)/sim/bench.mk
 include $(ROOT)/sim/gpu.mk
 include $(ROOT)/sim/soc.mk
+include $(ROOT)/sim/linux.mk
 
 $(BUILD)/tests.list: $(ROOT)/tools/list_tests.py $(wildcard $(TESTS_SRC)/isa/rv64*/Makefrag)
 	@mkdir -p $(BUILD)

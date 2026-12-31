@@ -320,6 +320,7 @@ P17에서 L2와 L3를 넣었다. 코어 바깥의 모듈이고 두 코어가 같
 | S1-2 | SoC | P-core 2개와 E-core 4개: 프로브, `fence`, L2의 LR/SC와 AMO | 246 유지, 무작위 실행이 메모리 모델과 일치, litmus, 잠금과 큐, 일부러 넣은 버그 |
 | S1-3 | SoC | Henosis. 부트 ROM, CLINT, PLIC, UART, AXI4 | 부트 ROM에서 시작해 UART로 출력, 장치 테스트, 앞 단계의 테스트 유지, 일부러 넣은 버그 |
 | S1-4 | SoC | GPU 8코어: 스레드 나누기, L2 공유, 인터럽트 | CPU가 GPU에 일을 시키고 모든 하트가 옳은 결과를 봄, 앞 단계의 테스트 유지, 일부러 넣은 버그 |
+| S1-5 | SoC | OpenSBI와 Linux 부팅, 부트 ROM의 디바이스 트리 | P-core 2개와 E-core 4개로 사용자 프로그램까지, 앞 단계의 테스트 유지 |
 
 **RV64I 단계에 최소 M 모드가 들어가는 이유:** `rv64ui-p-*`의 시작 코드가 `mhartid`, `mtvec`, `mepc`, `mstatus`를 쓰고 `mret`으로 테스트에 들어가며, 결과는 `ecall` 트랩으로 보고한다. CSR과 트랩 없이는 RV64I 테스트를 하나도 돌릴 수 없다.
 

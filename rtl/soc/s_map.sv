@@ -1,7 +1,7 @@
 // Where the devices are: as in the virt machine of QEMU, so that its firmware and
 // systems find them.
 //
-//   0x0001_0000  boot ROM   64 KiB, the content repeats
+//   0x0001_0000  boot ROM   64 KiB, the content repeats after 8 KiB
 //   0x0200_0000  CLINT      64 KiB
 //   0x0c00_0000  PLIC       4 MiB
 //   0x1000_0000  serial     4 KiB, interrupt 10
