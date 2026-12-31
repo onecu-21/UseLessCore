@@ -6,7 +6,8 @@
 //                  address, new bytes, strobes
 //   +uart, +echo   print the serial output; answer it, see below
 //   +stop=TEXT     the program is good when it sends this over the serial port
-//   +at=TEXT +type=LINE   send a line when this text has come
+//   +at=TEXT +type=LINE   send a line when this text has come, a character every 20000 cycles:
+//                  a system takes a while to fetch them, and there is only room for 16
 //   +stats         cycles, and instructions of each hart
 //   +stats2        also events that say something about the coherence
 //   +stats3        words that the L2 and the memory moved while the GPU was busy
@@ -58,6 +59,7 @@ module tb_top #(
   string stop, at, line_in;
   int n_stop = 0, n_at = 0, n_in = -1;  // characters that were right so far; the next one to send
   logic stopped = 0;
+  int pause = 0;
   logic [7:0] u_sh, e_ch;
   int u_n = 0, e_n = 0;
   logic [5:3] fmt;  // parity: stick, even, on
@@ -108,7 +110,9 @@ module tb_top #(
           end
         end
       end
-      if (n_in >= 0 && n_in <= line_in.len() && e_n == 0) begin
+      pause <= pause == 0 ? 0 : pause - 1;
+      if (n_in >= 0 && n_in <= line_in.len() && pause == 0) begin
+        pause <= 20000;
         e_ch <= n_in == line_in.len() ? 8'h0d : line_in[n_in];
         e_n  <= 1;
         n_in <= n_in + 1;
