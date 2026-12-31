@@ -23,7 +23,7 @@ module tb_top #(
     parameter int unsigned L3_WAYS     = 16,
     parameter int unsigned BOOT_ROM    = 1,  // or start at the memory, as Spike's trace does
     parameter int unsigned RAM_KIB     = 2048,
-    parameter logic [63:0] DTB_ADDR    = s_map::ROM_BASE + 64'h100,
+    parameter logic [63:0] DTB_ADDR    = s_map::ROM_BASE + 64'h200,
     parameter int unsigned MEM_LATENCY = 80,
     parameter int unsigned MEM_STALL   = 0
 ) (
@@ -44,7 +44,7 @@ module tb_top #(
   logic uart_rx, uart_tx, mem_error;
   s_top #(
       .PCORES(PCORES), .ECORES(ECORES), .GCORES(GCORES), .BANKS(BANKS), .CHANNELS(CHANNELS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS),
-      .RAM_SIZE(64'(RAM_KIB) << 10), .DTB_ADDR(DTB_ADDR), .RESET_PC(BOOT_ROM != 0 ? s_map::ROM_BASE : 64'h8000_0000)
+      .RAM_SIZE(64'(RAM_KIB) << 10), .DTB_ADDR(DTB_ADDR), .DTB_COPY(RAM_KIB >= 65536 ? 64'h8200_0000 : 64'h0), .RESET_PC(BOOT_ROM != 0 ? s_map::ROM_BASE : 64'h8000_0000)
   ) u_top (.ext_irq, .*);
   axi_mem #(
       .SIZE_WORDS(RAM_KIB * 128), .LATENCY(MEM_LATENCY), .STALL(MEM_STALL), .CHANNELS(CHANNELS)

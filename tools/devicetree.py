@@ -61,6 +61,10 @@ def tree(pcores=2, ecores=4, gcores=8, ram=64, timebase=10_000_000, uartclk=1_84
   chosen {{
     stdout-path = "serial0:115200n8";
     bootargs = "{args}";
+    opensbi-config {{
+      compatible = "opensbi,config";
+      cold-boot-harts = <{' '.join(f'&cpu{h}' for h in range(max(pcores, 1)))}>;  // the fast ones start the system
+    }};
   }};
   aliases {{ serial0 = &uart; }};
   cpus {{
