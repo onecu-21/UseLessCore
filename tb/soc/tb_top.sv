@@ -5,6 +5,8 @@
 //   +writes=FILE   every write that takes effect in the L2, in this order:
 //                  address, new bytes, strobes
 //   +uart, +echo   print the serial output; answer it, see below
+//   +stop=TEXT     the program is good when it sends this over the serial port
+//   +at=TEXT +type=LINE   send a line when this text has come
 //   +stats         cycles, and instructions of each hart
 //   +stats2        also events that say something about the coherence
 //   +stats3        words that the L2 and the memory moved while the GPU was busy
@@ -19,6 +21,8 @@ module tb_top #(
     parameter int unsigned L3_SETS     = 256,
     parameter int unsigned L3_WAYS     = 16,
     parameter int unsigned BOOT_ROM    = 1,  // or start at the memory, as Spike's trace does
+    parameter int unsigned RAM_KIB     = 2048,
+    parameter logic [63:0] DTB_ADDR    = s_map::ROM_BASE + 64'h100,
     parameter int unsigned MEM_LATENCY = 80,
     parameter int unsigned MEM_STALL   = 0
 ) (
@@ -39,10 +43,10 @@ module tb_top #(
   logic uart_rx, uart_tx, mem_error;
   s_top #(
       .PCORES(PCORES), .ECORES(ECORES), .GCORES(GCORES), .BANKS(BANKS), .CHANNELS(CHANNELS), .L2_SETS(L2_SETS), .L2_WAYS(L2_WAYS), .L3_SETS(L3_SETS), .L3_WAYS(L3_WAYS),
-      .RESET_PC(BOOT_ROM != 0 ? s_map::ROM_BASE : 64'h8000_0000)
+      .RAM_SIZE(64'(RAM_KIB) << 10), .DTB_ADDR(DTB_ADDR), .RESET_PC(BOOT_ROM != 0 ? s_map::ROM_BASE : 64'h8000_0000)
   ) u_top (.ext_irq, .*);
   axi_mem #(
-      .LATENCY(MEM_LATENCY), .STALL(MEM_STALL), .CHANNELS(CHANNELS)
+      .SIZE_WORDS(RAM_KIB * 128), .LATENCY(MEM_LATENCY), .STALL(MEM_STALL), .CHANNELS(CHANNELS)
   ) u_mem (.*);
   assert property (@(posedge clk) disable iff (!rst_n) !mem_error);
 
@@ -51,6 +55,9 @@ module tb_top #(
   // 8 data bits of 16 cycles each, as the boot ROM sets it. Only the parity may change.
   logic [31:1] ext_irq;
   logic uart_on, echo, back;
+  string stop, at, line_in;
+  int n_stop = 0, n_at = 0, n_in = -1;  // characters that were right so far; the next one to send
+  logic stopped = 0;
   logic [7:0] u_sh, e_ch;
   int u_n = 0, e_n = 0;
   logic [5:3] fmt;  // parity: stick, even, on
@@ -65,6 +72,9 @@ module tb_top #(
   initial begin
     uart_on = $test$plusargs("uart") != 0;
     echo    = $test$plusargs("echo") != 0;
+    if (!$value$plusargs("stop=%s", stop)) stop = "";
+    if (!$value$plusargs("at=%s", at)) at = "";
+    if (!$value$plusargs("type=%s", line_in)) line_in = "";
   end
   assign uart_rx = back;
   always_ff @(posedge clk) begin
@@ -83,11 +93,25 @@ module tb_top #(
           u_n <= 0;
           assert (uart_tx) else $error("no stop bit");
           if (uart_on) $write("%c", u_sh);
+          if (uart_on && u_sh == 8'h0a) $fflush;
+          if (stop.len() != 0) begin
+            n_stop <= u_sh == stop[n_stop] ? n_stop + 1 : u_sh == stop[0] ? 1 : 0;
+            if (u_sh == stop[n_stop] && n_stop + 1 == stop.len()) stopped <= 1'b1;
+          end
+          if (at.len() != 0 && n_in < 0) begin
+            n_at <= u_sh == at[n_at] ? n_at + 1 : u_sh == at[0] ? 1 : 0;
+            if (u_sh == at[n_at] && n_at + 1 == at.len()) n_in <= 0;
+          end
           if (echo && u_sh >= 8'h20) begin
             e_ch <= u_sh + 1'b1;
             e_n  <= 1;
           end
         end
+      end
+      if (n_in >= 0 && n_in <= line_in.len() && e_n == 0) begin
+        e_ch <= n_in == line_in.len() ? 8'h0d : line_in[n_in];
+        e_n  <= 1;
+        n_in <= n_in + 1;
       end
       if (e_n != 0) begin
         e_n  <= e_n == 171 ? 0 : e_n + 1;
@@ -112,6 +136,10 @@ module tb_top #(
   always_comb begin
     tohost_valid = 1'b0;
     tohost_data  = '0;
+    if (stopped) begin
+      tohost_valid = 1'b1;
+      tohost_data  = 64'd1;
+    end
     for (int h = 0; h < HARTS; h++)
       if (u_top.u_soc.d_req_valid[h] && u_top.u_soc.d_req_ready[h] && u_top.u_soc.d_req_we[h] && !u_top.u_soc.d_req_atomic[h]
           && u_top.u_soc.d_req_addr[h] == tohost_addr) begin

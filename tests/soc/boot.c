@@ -336,7 +336,7 @@ static void crowd(int hart) {
 
 int main(int hart) {
   if (hart == 0) {
-    static const char hello[] = "S1-4 Hen";
+    static const char hello[] = "S1-5 Hen";
     uint64_t want = 0;
     for (int i = 7; i >= 0; i--) want = want << 8 | hello[i];
     int found = 0;

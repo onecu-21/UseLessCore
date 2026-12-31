@@ -1,17 +1,19 @@
 # The first code of every hart. Hart 0 sets up the serial port and says hello. Then all
 # go to the start of the memory, as the SBI firmware expects it: a0 is the number of the
-# hart, a1 the address of the device tree (none yet).
+# hart, a1 the address of the device tree.
 #
-# tools/bootrom.py makes s_bootrom.sv from this. The last word of the ROM comes from
-# the parameters of the chip.
+# tools/bootrom.py makes s_bootrom.sv from this. The code has 240 bytes. Then come two
+# words from the parameters of the chip, the address of the device tree and the divisor of the
+# serial port, and at 0x100 the device tree.
 #define UART 0x10000000
   .option norvc
   .globl _start
 _start:
   csrr a0, mhartid
+  la t0, _start
+  ld a1, 0xf0(t0)
   bnez a0, go
   li s0, UART
-  la t0, _start
   ld t1, 0xf8(t0)       # the divisor for the baud rate
   li t2, 0x83           # 8 data bits, no parity, 1 stop bit; and the divisor
   sb t2, 3(s0)
@@ -32,11 +34,10 @@ _start:
   li t2, 0
   bnez t1, 1b
 go:
-  li a1, 0
   li t0, 1
   slli t0, t0, 31
   jr t0
   .balign 8
 hello:
-  .asciz "S1-4 Henosis\r\n"
+  .asciz "S1-5 Henosis\r\n"
   .balign 8
