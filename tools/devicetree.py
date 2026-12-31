@@ -12,7 +12,7 @@ MAP = {k: int(v.replace("_", ""), 16)
 IRQ = {k: int(v) for k, v in re.findall(r"(\w+)_IRQ *= (\d+)", (ROOT / "rtl/soc/s_map.sv").read_text())}
 
 
-def tree(pcores=2, ecores=4, gcores=8, ram=64, timebase=10_000_000, uartclk=1_843_200, args="console=ttyS0"):
+def tree(pcores=2, ecores=4, gcores=8, ram=64, timebase=10_000_000, uartclk=1_843_200, args="console=ttyS0,115200"):
     harts = pcores + ecores
 
     def reg(name):
@@ -114,5 +114,5 @@ if __name__ == "__main__":
     p.add_argument("--ram", type=int, default=64, help="MiB")
     p.add_argument("--timebase", type=int, default=10_000_000, help="steps of mtime in what the software calls a second")
     p.add_argument("--uartclk", type=int, default=1_843_200)
-    p.add_argument("--args", default="console=ttyS0", help="for the kernel")
+    p.add_argument("--args", default="console=ttyS0,115200", help="for the kernel")
     print(tree(**vars(p.parse_args())), end="")
